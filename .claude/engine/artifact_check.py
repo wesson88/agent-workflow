@@ -243,7 +243,7 @@ def run_check(
     if mode == "off":
         return mode, []
     try:
-        from .role_loader import load_role
+        from .role_loader import ContractSchemaError, RoleNotFound, load_role
         overrides = contract_overrides or {}
         use_contract = (
             (phase == "consume" and bool(overrides.get("input_contract")))
@@ -275,7 +275,13 @@ def run_check(
             blocking, advisory = _gaps(
                 role.name, ids, project, phase=phase, optional=optional
             )
-    except Exception:
+    except ContractSchemaError as e:
+        blocking = [f"{role_name}.{phase}(contract): 契约声明或参数非法（{e}）"]
+        advisory = []
+    except RoleNotFound:
+        return mode, []
+    except Exception as e:
+        print(f"⚠️ [产物校验:{phase}:{mode}] 校验异常已跳过：{e}", file=sys.stderr)
         return mode, []
     if blocking or advisory:
         for msg in blocking:

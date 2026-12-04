@@ -418,3 +418,24 @@ class TestContractOverridesCheck:
             assert mode == "fail" and blocking == []
         finally:
             role_loader.invalidate_cache()
+
+    def test_contract_schema_error_is_blocking_not_silently_swallowed(self, check_vault, monkeypatch):
+        """非法 contract_overrides 触发 ContractSchemaError 时不得静默当成无缺口。"""
+        from engine import role_loader
+
+        monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+        monkeypatch.setattr(role_loader, "VAULT_ROOT", check_vault)
+        monkeypatch.setattr(role_loader, "role_genes_dir", lambda: check_vault / "00-系统" / "角色基因")
+        role_loader.invalidate_cache()
+        try:
+            _write(
+                check_vault / "00-系统" / "角色基因" / "se" / "角色-技术主管.md",
+                "---\nrole: 技术主管\ndomain: 技术开发\nmodel: codex-cli\n"
+                "outputs:\n  - 10-项目/{project}/指令/给后端-T{n}.md\n---\n# TL\n",
+            )
+            ov = {"output_contract": {"artifacts_pattern": "module_manifest"}}
+            mode, blocking = run_check("produce", "技术主管", "demo", contract_overrides=ov)
+            assert mode == "fail"
+            assert len(blocking) == 1 and "契约声明或参数非法" in blocking[0]
+        finally:
+            role_loader.invalidate_cache()

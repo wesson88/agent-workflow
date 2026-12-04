@@ -38,6 +38,7 @@ else:
 
 _SKILL_SUBDIR = ("20-知识", "角色技能")
 _SNAPSHOT_REL = Path("00-系统") / ".runtime-state" / "wiring-snapshot.json"
+_DOC_GATE_RE = re.compile(r"硬闸门|判本步失败|必须跑|必跑|硬拦截")
 
 
 def _strip_wikilink_stem(ref: str) -> str:
@@ -344,6 +345,37 @@ def _audit_artifacts() -> dict[str, Any]:
     }
 
 
+def _audit_doc_gates(vault_root: Path) -> list[dict[str, Any]]:
+    """反向对照（advisory）：扫工作流模板正文里的强门禁措辞，提示未进 YAML 登记的暗门禁/人工门禁。"""
+    wf_dir = vault_root / "00-系统" / "工作流模板"
+    findings: list[dict[str, Any]] = []
+    if not wf_dir.is_dir():
+        return findings
+    for note in sorted(wf_dir.glob("工作流-*.md")):
+        try:
+            raw = note.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        _, body = split_frontmatter(raw)
+        rel = note.relative_to(vault_root).as_posix()
+        in_fence = False
+        for lineno, line in enumerate(body.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence or not stripped:
+                continue
+            if _DOC_GATE_RE.search(stripped):
+                snippet = stripped if len(stripped) <= 90 else stripped[:87] + "..."
+                findings.append({
+                    "path": rel,
+                    "body_line": lineno,
+                    "snippet": snippet,
+                })
+    return findings
+
+
 def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
     """构建当前 vault + 引擎的真实接线报告（纯只读，不调 LLM）。"""
     root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
@@ -362,6 +394,7 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
         "rules": _audit_rules(roles, roles_by_alias, root),
         "skills": _audit_skills(root),
         "artifacts": _audit_artifacts(),
+        "doc_gates_advisory": _audit_doc_gates(root),
     }
 
 
@@ -418,6 +451,16 @@ def render_text_report(report: dict[str, Any]) -> str:
         lines.append("  ⚠️ 声明了 lint 但引擎未注册：")
         for item in report["artifacts"]["unregistered_lint_entries"]:
             lines.append(f"      - {item['domain']}/{item['artifact']} → lint={item['lint']}")
+
+    doc_gates = report.get("doc_gates_advisory") or []
+    lines.append(
+        f"\n[5] 工作流正文声称但未在 YAML 登记的门禁措辞（advisory，共 {len(doc_gates)} 处）"
+    )
+    if doc_gates:
+        for item in doc_gates:
+            lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
+    else:
+        lines.append("  ✅ 未发现正文额外门禁措辞。")
 
     return "\n".join(lines)
 

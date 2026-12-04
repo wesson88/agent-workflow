@@ -72,7 +72,7 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "---\ntype: rule\napplies_to: [未定义角色]\n---\n# 规则B\n",
     )
 
-    # 工作流模板：包含 review 与 contract_overrides 跳过
+    # 工作流模板：包含 review 与 contract_overrides 跳过，正文含一处未进 YAML 的门禁措辞
     _write(
         tmp_path / "00-系统" / "工作流模板" / "工作流-测试链.md",
         "---\ntype: workflow-template\nname: 测试链\ndomain: se\nhalt_on_failure: true\n"
@@ -86,7 +86,7 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "    contract_overrides:\n"
         "      input_contract:\n"
         "        task_source: module_manifest\n"
-        "---\n# 测试链\n",
+        "---\n# 测试链\n\n拆完必须跑双向审计。\n",
     )
 
     # 技能：1 条正常自动召回，1 条纯手动，1 条禁用冲突
@@ -141,6 +141,11 @@ def test_build_wiring_report_detects_all_gaps(mini_vault: Path):
     art = report["artifacts"]["summary"]
     assert art["total"] == 1
     assert art["unregistered_lints"] == 1
+
+    # 5. 正文未进 YAML 的门禁措辞（advisory）
+    doc_gates = report["doc_gates_advisory"]
+    assert len(doc_gates) == 1
+    assert "必须跑" in doc_gates[0]["snippet"]
 
 
 def test_strict_mode_and_snapshot_write(mini_vault: Path):
