@@ -330,8 +330,13 @@ class TestOutsourcedSkillReachability:
                 if sk.name.startswith((".", "_")):
                     continue
                 checked += 1
-                m = re.match(r"^---\r?\n(.*?)\r?\n---", sk.read_text(encoding="utf-8"), re.S)
+                raw_text = sk.read_text(encoding="utf-8")
+                m = re.match(r"^---\r?\n(.*?)\r?\n---", raw_text, re.S)
                 fm = yaml.safe_load(m.group(1)) if m else None
+                body = raw_text[m.end():] if m else raw_text
+                from engine.skill_trigger import is_auto_invocation_disabled
+                if is_auto_invocation_disabled(fm, body):
+                    continue
                 trig = fm.get("trigger") if isinstance(fm, dict) else None
                 if not isinstance(trig, dict):
                     unreachable.append(f"  {name} → {sk.name}（无 trigger 字段）")

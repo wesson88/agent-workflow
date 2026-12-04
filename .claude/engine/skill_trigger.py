@@ -97,6 +97,25 @@ _SECTION_BOILERPLATE = frozenset({
 })
 _HEADING_RE = re.compile(r"^(#{1,6}) +(.+?)\s*$")
 _NUM_PREFIX_RE = re.compile(r"^\d+(?:\.\d+)*[.、]?\s+")
+_DISABLE_AUTO_RE = re.compile(
+    r"disable-model-invocation\s*[:：]\s*true|禁止(?:模型)?自动调用|禁用模型主动调用",
+    re.IGNORECASE,
+)
+
+
+def is_auto_invocation_disabled(fm: dict | None, body: str = "") -> bool:
+    """判断技能是否声明禁止模型自动召回（frontmatter 显式字段或正文声明任一命中即 True）。"""
+    if isinstance(fm, dict):
+        if fm.get("disable-model-invocation") is True or fm.get("disable_model_invocation") is True:
+            return True
+        trigger = fm.get("trigger")
+        if isinstance(trigger, dict):
+            inv = str(trigger.get("invocation", "")).strip().lower()
+            if inv in ("manual_only", "manual", "disabled"):
+                return True
+    if body and _DISABLE_AUTO_RE.search(body):
+        return True
+    return False
 
 
 # ── 1. 章节抽取 ────────────────────────────────────────────────────
@@ -314,7 +333,10 @@ def score_skill(
         print(f"[skill_trigger] ⚠️ 读 {skill_path.name} 失败：{e}", file=sys.stderr)
         return SkillMatch(path=skill_path, matched=False, reason="")
 
-    fm, _ = split_frontmatter(content)
+    fm, body = split_frontmatter(content)
+    if is_auto_invocation_disabled(fm, body):
+        return SkillMatch(path=skill_path, matched=False, reason="disabled-auto-invocation")
+
     trigger = fm.get("trigger") if isinstance(fm, dict) else None
     if not isinstance(trigger, dict):
         return SkillMatch(path=skill_path, matched=False, reason="no-trigger")

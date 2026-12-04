@@ -250,3 +250,38 @@ class TestRenderTriggeredBlock:
         err = capsys.readouterr().err
         assert "total_char_budget" in err
         assert "用满" in err
+
+
+class TestAutoInvocationPolicy:
+    """方案 A：引擎侧硬拦截声明禁止自动调用的技能（frontmatter 或正文声明均生效）。"""
+
+    def test_frontmatter_disable_blocks_even_with_always_and_keywords(self, tmp_path: Path):
+        sk = _write(
+            tmp_path / "B12.md",
+            "---\ntype: skill\ndisable-model-invocation: true\n"
+            "trigger:\n  always: true\n  keywords: [spec]\n---\n# B12\n",
+        )
+        matched, reason = match_skill(sk, "implement spec")
+        assert matched is False
+        assert reason == "disabled-auto-invocation"
+
+    def test_trigger_invocation_manual_only_blocks(self, tmp_path: Path):
+        sk = _write(
+            tmp_path / "B13.md",
+            _skill_md(trigger={"invocation": "manual_only", "always": True, "keywords": ["sql"]}),
+        )
+        matched, reason = match_skill(sk, "write sql")
+        assert matched is False
+        assert reason == "disabled-auto-invocation"
+
+    def test_body_disable_declaration_blocks_auto_recall(self, tmp_path: Path):
+        sk = _write(
+            tmp_path / "B14.md",
+            _skill_md(
+                trigger={"always": False, "keywords": ["retrospective"]},
+                body="# 回顾\n该技能设置了 disable-model-invocation: true，即禁止模型自动调用。\n",
+            ),
+        )
+        matched, reason = match_skill(sk, "run retrospective")
+        assert matched is False
+        assert reason == "disabled-auto-invocation"

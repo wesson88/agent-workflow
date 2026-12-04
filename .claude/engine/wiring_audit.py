@@ -29,17 +29,13 @@ from typing import Any
 # 允许直接 `python .claude/engine/wiring_audit.py` 运行
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from engine import artifact_check, artifact_registry, config, role_loader, workflow
+    from engine import artifact_check, artifact_registry, config, role_loader, skill_trigger, workflow
     from engine.obsidian_io import atomic_write_text, split_frontmatter
 else:
-    from . import artifact_check, artifact_registry, config, role_loader, workflow
+    from . import artifact_check, artifact_registry, config, role_loader, skill_trigger, workflow
     from .obsidian_io import atomic_write_text, split_frontmatter
 
 
-_DISABLE_AUTO_RE = re.compile(
-    r"disable-model-invocation\s*[:：]\s*true|禁止(?:模型)?自动调用|禁用模型主动调用",
-    re.IGNORECASE,
-)
 _SKILL_SUBDIR = ("20-知识", "角色技能")
 _SNAPSHOT_REL = Path("00-系统") / ".runtime-state" / "wiring-snapshot.json"
 
@@ -178,8 +174,9 @@ def _audit_rules(
     roles_by_alias: dict[str, role_loader.Role],
     vault_root: Path,
 ) -> dict[str, Any]:
-    # role_loader 消费的 rule_refs 反向索引：rule_stem -> [role_name, ...]
+    # role_loader 消费的 rule_refs 与 inputs 反向索引：rule_stem -> [role_name, ...]
     wired_by_stem: dict[str, list[str]] = {}
+    wired_via_inputs_by_stem: dict[str, list[str]] = {}
     for role in roles:
         seen_for_role: set[str] = set()
         for ref in role.rule_refs:
@@ -187,6 +184,14 @@ def _audit_rules(
             if stem and stem not in seen_for_role:
                 seen_for_role.add(stem)
                 wired_by_stem.setdefault(stem, []).append(role.name)
+        seen_inputs: set[str] = set()
+        for inp in role.inputs:
+            norm = inp.replace("\\", "/").strip()
+            if norm.startswith("00-系统/规则/") and norm.endswith(".md"):
+                stem = Path(norm).stem
+                if stem not in seen_inputs:
+                    seen_inputs.add(stem)
+                    wired_via_inputs_by_stem.setdefault(stem, []).append(role.name)
 
     rdir = vault_root / "00-系统" / "规则"
     items: list[dict[str, Any]] = []
@@ -201,6 +206,8 @@ def _audit_rules(
             rel = note.relative_to(vault_root).as_posix()
             stem = note.stem
             wired_roles = sorted(wired_by_stem.get(stem, []))
+            wired_via_inputs = sorted(wired_via_inputs_by_stem.get(stem, []))
+            effective_wired = sorted(set(wired_roles) | set(wired_via_inputs))
             declared = _normalize_list(fm.get("applies_to") if isinstance(fm, dict) else None)
 
             declared_roles: list[str] = []
@@ -213,10 +220,10 @@ def _audit_rules(
                 else:
                     non_role_targets.append(target)
 
-            unwired_declared = sorted(set(declared_roles) - set(wired_roles))
-            if wired_roles and not unwired_declared:
+            unwired_declared = sorted(set(declared_roles) - set(effective_wired))
+            if effective_wired and not unwired_declared:
                 status = "wired"
-            elif wired_roles and unwired_declared:
+            elif effective_wired and unwired_declared:
                 status = "partially_wired"
             else:
                 status = "unwired"
@@ -226,6 +233,7 @@ def _audit_rules(
                 "stem": stem,
                 "status": status,
                 "wired_roles": wired_roles,
+                "wired_via_inputs": wired_via_inputs,
                 "declared_applies_to": declared,
                 "unwired_declared_roles": unwired_declared,
                 "non_role_targets": non_role_targets,
@@ -239,7 +247,7 @@ def _audit_rules(
         "applies_to_gaps": [
             {
                 "path": x["path"],
-                "wired_roles": x["wired_roles"],
+                "wired_roles": sorted(set(x["wired_roles"]) | set(x["wired_via_inputs"])),
                 "unwired_declared_roles": x["unwired_declared_roles"],
             }
             for x in items
@@ -282,9 +290,7 @@ def _audit_skills(vault_root: Path) -> dict[str, Any]:
             else:
                 manual_list.append(rel)
 
-            fm_disabled = fm.get("disable-model-invocation") is True or fm.get("disable_model_invocation") is True
-            body_disabled = bool(_DISABLE_AUTO_RE.search(body))
-            if (fm_disabled or body_disabled) and auto_enabled:
+            if skill_trigger.is_auto_invocation_disabled(fm, body) and auto_enabled:
                 policy_conflicts.append({
                     "path": rel,
                     "always": always,
