@@ -90,8 +90,16 @@ def _audit_workflows(roles_by_alias: dict[str, role_loader.Role]) -> list[dict[s
                 entry["executor"] = role_obj.executor if role_obj else "unknown"
 
                 if step.contract_overrides:
-                    entry["artifact_check"] = "skipped_by_contract_overrides"
-                    skipped_artifact_steps.append(f"#{idx} {entry['role']}")
+                    has_in = bool(step.contract_overrides.get("input_contract"))
+                    has_out = bool(step.contract_overrides.get("output_contract"))
+                    c_desc = "contract" if has_in else (
+                        str(len(role_obj.consumes) - len(role_obj.optional_consumes)) if role_obj else "0"
+                    )
+                    p_desc = "contract" if has_out else (
+                        str(len(role_obj.produces) - len(role_obj.optional_produces)) if role_obj else "0"
+                    )
+                    entry["artifact_check"] = f"contract_active(c={c_desc},p={p_desc})"
+                    gates.append(f"artifact_check(c={c_desc},p={p_desc})")
                 elif role_obj and (role_obj.consumes or role_obj.produces):
                     req_c = len(role_obj.consumes) - len(role_obj.optional_consumes)
                     req_p = len(role_obj.produces) - len(role_obj.optional_produces)
@@ -123,8 +131,12 @@ def _audit_workflows(roles_by_alias: dict[str, role_loader.Role]) -> list[dict[s
                 entry["name"] = step.name or "module_development_loop"
                 gates.append("human_gate(select_module+confirm_module_done)")
                 if step.engineer_contract_overrides:
-                    entry["artifact_check"] = "skipped_by_contract_overrides"
-                    skipped_artifact_steps.append(f"#{idx} {entry['name']}(engineer)")
+                    has_in = bool(step.engineer_contract_overrides.get("input_contract"))
+                    has_out = bool(step.engineer_contract_overrides.get("output_contract"))
+                    c_desc = "contract" if has_in else "static"
+                    p_desc = "contract" if has_out else "static"
+                    entry["artifact_check"] = f"contract_active(c={c_desc},p={p_desc})"
+                    gates.append(f"artifact_check(c={c_desc},p={p_desc})")
 
             elif step.type == "generation_loop":
                 entry["name"] = step.name or "generation_loop"

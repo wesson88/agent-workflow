@@ -183,19 +183,23 @@ def invoke_role(
 
     t0 = time.monotonic()
 
-    # 产物注册表 v0.3/v0.4：消费端前置检查（warn 打日志继续；fail 直接拦）。
-    # contract_overrides 非空 = 契约参数化已显式改写 I/O，静态声明不适用
-    # → 整体跳过（v0.4 封闭规则）。
+    # 产物注册表 v0.3/v0.4/v0.5：消费端前置检查（warn 打日志继续；fail 直接拦）。
+    # contract_overrides 非空时按契约展开路径校验，不再跳过。
     from .artifact_check import run_check
-    if not inv.contract_overrides:
+    if inv.contract_overrides:
+        check_mode, consume_issues = run_check(
+            "consume", inv.role, inv.project,
+            contract_overrides=inv.contract_overrides, module_id=inv.module_id,
+        )
+    else:
         check_mode, consume_issues = run_check("consume", inv.role, inv.project)
-        if consume_issues and check_mode == "fail":
-            return RoleResult(
-                status="permanent_failed", returncode=-3, role=inv.role,
-                elapsed_s=time.monotonic() - t0,
-                error="消费端产物缺失（AGENT_ARTIFACT_CHECK=fail）："
-                      + "；".join(consume_issues),
-            )
+    if consume_issues and check_mode == "fail":
+        return RoleResult(
+            status="permanent_failed", returncode=-3, role=inv.role,
+            elapsed_s=time.monotonic() - t0,
+            error="消费端产物缺失（AGENT_ARTIFACT_CHECK=fail）："
+                  + "；".join(consume_issues),
+        )
 
     if mode == "in_process":
         from .role_runner import run_role
@@ -246,9 +250,15 @@ def invoke_role(
 
     elapsed = time.monotonic() - t0
 
-    # 产物注册表 v0.3/v0.4：产出端检查（warn 打日志；fail 降 success → failed，rc=-4）
-    if rc == 0 and not inv.contract_overrides:
-        check_mode, produce_issues = run_check("produce", inv.role, inv.project)
+    # 产物注册表 v0.3/v0.4/v0.5：产出端检查（warn 打日志；fail 降 success → failed，rc=-4）
+    if rc == 0:
+        if inv.contract_overrides:
+            check_mode, produce_issues = run_check(
+                "produce", inv.role, inv.project,
+                contract_overrides=inv.contract_overrides, module_id=inv.module_id,
+            )
+        else:
+            check_mode, produce_issues = run_check("produce", inv.role, inv.project)
         if produce_issues and check_mode == "fail":
             status = "failed"
             rc = -4

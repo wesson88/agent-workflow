@@ -113,11 +113,12 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_build_wiring_report_detects_all_gaps(mini_vault: Path):
     report = wiring_audit.build_wiring_report(mini_vault)
 
-    # 1. 工作流门禁与 contract_overrides 跳过
+    # 1. 工作流门禁与 contract_overrides 契约校验
     assert len(report["workflows"]) == 1
     wf = report["workflows"][0]
     assert wf["name"] == "测试链"
-    assert wf["skipped_artifact_check_steps"] == ["#2 后端工程师"]
+    assert wf["skipped_artifact_check_steps"] == []
+    assert wf["steps"][1]["artifact_check"] == "contract_active(c=contract,p=0)"
     assert any("review(by=批判者,threshold=80,max_rounds=2,on_unmet=halt)" in g for g in wf["steps"][0]["active_gates"])
 
     # 2. 规则接线面：规则A 部分挂载（后端缺挂），规则B 未挂载

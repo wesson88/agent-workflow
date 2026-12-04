@@ -20,9 +20,16 @@ engine/artifact_check.py — 产物注册表 v0.3 校验模式（运行时消费
 - lint 问题（side channel）
 
 不检查的调用（封闭规则，非角色特例）：
-- `contract_overrides` 非空的调用（invoke_role 层跳过）——契约参数化已显式
-  改写 I/O 集合，静态 produces/consumes 声明不适用（工程师 module_manifest 模式）
 - discussion 节点参与者（批判者/用户体验者）不走 invoke_role，天然不触发
+
+契约参数化调用（v0.5 起，不再跳过）：
+- `contract_overrides` 含 `input_contract` 时，消费端按 `role_loader.load_role(..., contract_overrides)`
+  展开的 `resolved_input_contract.outputs` 做路径存在性检查（静态 `optional_consumes` 对应路径及
+  以 `/` 结尾的可选目录缺失归 advisory，其余 required 路径缺失为 blocking）；
+- `contract_overrides` 含 `output_contract` 时，产出端按 `resolved_output_contract.outputs`
+  做路径存在性检查；
+- 未被 `contract_overrides` 覆盖的另一侧（如技术主管仅覆盖 output_contract 时的消费端、
+  工程师仅覆盖 input_contract 时的产出端）照常走静态注册表检查。
 
 占位符绑定（集合封闭，规范 §2b.2——{proj_root} 由注册表解析、{project} 绑
 调用项目，此处只处理剩余两个）：
@@ -37,11 +44,14 @@ lint 分发：条目 frontmatter `lint: <名>` → `_LINTS` 查函数执行（fi
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Callable
 
 from .config import VAULT_ROOT
+
+_PLACEHOLDER_RE = re.compile(r"\{[^{}]+\}")
 
 _MODE_ENV = "AGENT_ARTIFACT_CHECK"
 _VALID_MODES = ("off", "warn", "fail")
@@ -133,7 +143,96 @@ def _run_lint(role_name: str, aid: str, lint_name: str, rendered: str) -> list[s
         return [f"{role_name}.produce: [[{aid}]] lint '{lint_name}' 执行异常：{e}"]
 
 
-def run_check(phase: str, role_name: str, project: str) -> tuple[str, list[str]]:
+def _render_contract_path(
+    template: str,
+    *,
+    project: str,
+    role_name: str,
+    phase: str,
+    module_id: str | None = None,
+) -> str:
+    """将契约展开后的路径模板渲染为可检查的 vault 相对路径/glob。"""
+    rendered = template.replace("\\", "/").replace("{project}", project)
+    if phase == "consume":
+        rendered = rendered.replace("{role}", role_name)
+    else:
+        rendered = rendered.replace("{role}", "*")
+    if module_id:
+        if "T{n}" in rendered and module_id.startswith("T"):
+            rendered = rendered.replace("T{n}", module_id)
+        rendered = rendered.replace("{n}", module_id)
+    else:
+        rendered = rendered.replace("{n}", "*")
+    return _PLACEHOLDER_RE.sub("*", rendered)
+
+
+def _optional_contract_paths(
+    optional_ids: frozenset[str],
+    project: str,
+    role_name: str,
+    phase: str,
+) -> set[str]:
+    """将静态 optional_consumes/produces 解析为相对路径集合，避免契约检查误杀可选输入。"""
+    if not optional_ids:
+        return set()
+    from .artifact_registry import ArtifactRegistryError, load_config, load_registry
+
+    try:
+        registry = load_registry()
+        proj_roots = load_config() if registry else {}
+    except ArtifactRegistryError:
+        return set()
+    out: set[str] = set()
+    for aid in optional_ids:
+        spec = registry.get(aid)
+        if spec is None:
+            continue
+        rendered = spec.resolve(proj_roots, project).replace("\\", "/")
+        if phase == "consume":
+            rendered = rendered.replace("{role}", role_name).replace("{n}", "*")
+        else:
+            rendered = rendered.replace("{role}", "*").replace("{n}", "*")
+        out.add(rendered)
+    return out
+
+
+def _contract_gaps(
+    role_name: str,
+    templates: tuple[str, ...],
+    project: str,
+    *,
+    phase: str,
+    module_id: str | None = None,
+    optional_ids: frozenset[str] = frozenset(),
+) -> tuple[list[str], list[str]]:
+    """对契约展开后的路径列表做存在性检查（返回 blocking, advisory）。"""
+    if not templates:
+        return [], []
+    optional_paths = _optional_contract_paths(optional_ids, project, role_name, phase)
+    blocking: list[str] = []
+    advisory: list[str] = []
+    for tpl in templates:
+        rendered = _render_contract_path(
+            tpl, project=project, role_name=role_name, phase=phase, module_id=module_id
+        )
+        if _instance_exists(rendered):
+            continue
+        msg = f"{role_name}.{phase}(contract): 契约产物缺失（期望 {rendered}）"
+        if rendered.endswith("/") or rendered in optional_paths:
+            advisory.append(msg + "（optional，不拦）")
+        else:
+            blocking.append(msg)
+    return blocking, advisory
+
+
+def run_check(
+    phase: str,
+    role_name: str,
+    project: str,
+    *,
+    contract_overrides: dict | None = None,
+    module_id: str | None = None,
+) -> tuple[str, list[str]]:
     """invoke_role 接线入口。返回 (mode, blocking 缺口)；off 或角色无声明 → 空。
 
     advisory 缺口在这里打 stderr + 遥测后即消化，不返回给调用方
@@ -145,14 +244,37 @@ def run_check(phase: str, role_name: str, project: str) -> tuple[str, list[str]]
         return mode, []
     try:
         from .role_loader import load_role
-        role = load_role(role_name)
-        if phase == "consume":
-            ids, optional = role.consumes, role.optional_consumes
-        else:
-            ids, optional = role.produces, role.optional_produces
-        blocking, advisory = _gaps(
-            role.name, ids, project, phase=phase, optional=optional
+        overrides = contract_overrides or {}
+        use_contract = (
+            (phase == "consume" and bool(overrides.get("input_contract")))
+            or (phase == "produce" and bool(overrides.get("output_contract")))
         )
+        role = (
+            load_role(role_name, contract_overrides=overrides)
+            if use_contract else load_role(role_name)
+        )
+        if use_contract:
+            resolved = (
+                role.resolved_input_contract if phase == "consume"
+                else role.resolved_output_contract
+            )
+            opt = role.optional_consumes if phase == "consume" else role.optional_produces
+            blocking, advisory = _contract_gaps(
+                role.name,
+                resolved.outputs if resolved else (),
+                project,
+                phase=phase,
+                module_id=module_id,
+                optional_ids=opt,
+            )
+        else:
+            if phase == "consume":
+                ids, optional = role.consumes, role.optional_consumes
+            else:
+                ids, optional = role.produces, role.optional_produces
+            blocking, advisory = _gaps(
+                role.name, ids, project, phase=phase, optional=optional
+            )
     except Exception:
         return mode, []
     if blocking or advisory:

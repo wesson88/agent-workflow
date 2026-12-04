@@ -318,16 +318,103 @@ class TestInvokeRoleWiring:
         assert patch["failed"] == ["后端工程师"]
         assert patch.get("halted") is True
 
-    def test_contract_overrides_skip_all_checks(self, fake_skill, monkeypatch):
-        """契约参数化调用（module_manifest 等）→ 消费/产出检查整体跳过。"""
+    def test_contract_overrides_passes_context_to_run_check(self, fake_skill, monkeypatch):
+        """v0.5：契约参数化调用不再跳过检查，而是把 contract_overrides/module_id 传给 run_check。"""
         from engine.role_invoke import RoleInvocation, invoke_role
 
-        def boom(phase, role, project):
-            raise AssertionError("contract_overrides 调用不应触发 run_check")
+        seen: list[tuple] = []
 
-        monkeypatch.setattr("engine.artifact_check.run_check", boom)
+        def fake_check(phase, role, project, *, contract_overrides=None, module_id=None):
+            seen.append((phase, role, project, contract_overrides, module_id))
+            if phase == "consume":
+                return "fail", [f"{role}.consume(contract): 缺模块清单"]
+            return "fail", []
+
+        monkeypatch.setattr("engine.artifact_check.run_check", fake_check)
+        ov = {"input_contract": {"task_source": "module_manifest"}}
         result = invoke_role(RoleInvocation(
             role="后端工程师", task="t", project="p",
-            contract_overrides={"input_contract": {"task_source": "module_manifest"}},
+            module_id="T01", contract_overrides=ov,
         ))
-        assert result.ok and len(fake_skill) == 1
+        assert result.status == "permanent_failed"
+        assert result.returncode == -3
+        assert seen == [("consume", "后端工程师", "p", ov, "T01")]
+        assert fake_skill == []
+
+
+class TestContractOverridesCheck:
+    """v0.5：契约参数化路径的真实展开校验（module_manifest）。"""
+
+    def test_output_contract_checks_manifest_and_module_cards(self, check_vault, monkeypatch):
+        from engine import role_loader
+
+        monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+        monkeypatch.setattr(role_loader, "VAULT_ROOT", check_vault)
+        monkeypatch.setattr(role_loader, "role_genes_dir", lambda: check_vault / "00-系统" / "角色基因")
+        role_loader.invalidate_cache()
+        try:
+            _write(
+                check_vault / "00-系统" / "角色基因" / "se" / "角色-技术主管.md",
+                "---\nrole: 技术主管\ndomain: 技术开发\nmodel: codex-cli\n"
+                "outputs:\n  - 10-项目/{project}/指令/给后端-T{n}.md\n"
+                "output_contract:\n  parameterizable: true\n  fields:\n"
+                "    artifacts_pattern:\n      type: enum\n      values: [legacy_directives, module_manifest]\n"
+                "      required: true\n      default: legacy_directives\n"
+                "    module_id_template:\n      type: string\n      default: T{n}\n"
+                "  templates:\n"
+                "    legacy_directives:\n      outputs:\n        - 10-项目/{project}/指令/给后端-{module_id_template}.md\n"
+                "    module_manifest:\n      outputs:\n        - 10-项目/{project}/模块清单.md\n"
+                "        - 10-项目/{project}/模块/{module_id_template}-{title_slug}.md\n---\n# TL\n",
+            )
+            ov = {"output_contract": {"artifacts_pattern": "module_manifest"}}
+            mode, blocking = run_check("produce", "技术主管", "demo", contract_overrides=ov)
+            assert mode == "fail" and len(blocking) == 2
+
+            _write(check_vault / "10-项目" / "demo" / "模块清单.md", "# manifest")
+            _write(check_vault / "10-项目" / "demo" / "模块" / "T01-auth.md", "# T01")
+            mode, blocking = run_check("produce", "技术主管", "demo", contract_overrides=ov)
+            assert mode == "fail" and blocking == []
+        finally:
+            role_loader.invalidate_cache()
+
+    def test_input_contract_binds_module_id_and_respects_optional(self, check_vault, monkeypatch):
+        from engine import role_loader
+
+        monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+        monkeypatch.setattr(role_loader, "VAULT_ROOT", check_vault)
+        monkeypatch.setattr(role_loader, "role_genes_dir", lambda: check_vault / "00-系统" / "角色基因")
+        role_loader.invalidate_cache()
+        try:
+            _write(check_vault / "00-系统" / "产物注册表" / "se" / "UX设计.md",
+                   _entry(artifact="UX设计", tpl="{proj_root}/UX设计.md", producer="UX设计师"))
+            _write(
+                check_vault / "00-系统" / "角色基因" / "se" / "角色-前端工程师.md",
+                "---\nrole: 前端工程师\ndomain: 技术开发\nmodel: codex-cli\n"
+                "inputs:\n  - 10-项目/{project}/指令/给前端-T{n}.md\n  - 10-项目/{project}/UX设计.md\n"
+                "  - 10-项目/{project}/inputs/设计图/\n"
+                'consumes:\n  - "[[UX设计]]?"\n'
+                "input_contract:\n  parameterizable: true\n  fields:\n"
+                "    task_source:\n      type: enum\n      values: [legacy_directives, module_manifest]\n"
+                "      required: true\n      default: legacy_directives\n"
+                "    module_id_template:\n      type: string\n      default: T{n}\n"
+                "  templates:\n"
+                "    legacy_directives:\n      inputs:\n        - 10-项目/{project}/指令/给前端-{module_id_template}.md\n"
+                "        - 10-项目/{project}/UX设计.md\n        - 10-项目/{project}/inputs/设计图/\n"
+                "    module_manifest:\n      inputs:\n        - 10-项目/{project}/模块清单.md\n"
+                "        - 10-项目/{project}/模块/{module_id_template}-{title_slug}.md\n"
+                "        - 10-项目/{project}/UX设计.md\n        - 10-项目/{project}/inputs/设计图/\n---\n# FE\n",
+            )
+            ov = {"input_contract": {"task_source": "module_manifest"}}
+            _write(check_vault / "10-项目" / "demo" / "模块清单.md", "# manifest")
+            _write(check_vault / "10-项目" / "demo" / "模块" / "T02-other.md", "# T02")
+
+            # 指定 module_id=T01 时，即使存在 T02 也必须拦住
+            mode, blocking = run_check("consume", "前端工程师", "demo", contract_overrides=ov, module_id="T01")
+            assert mode == "fail" and len(blocking) == 1 and "T01-*.md" in blocking[0]
+
+            # 补齐 T01 后，缺失的 UX设计.md（optional）和 inputs/设计图/（目录）均不阻断
+            _write(check_vault / "10-项目" / "demo" / "模块" / "T01-ui.md", "# T01")
+            mode, blocking = run_check("consume", "前端工程师", "demo", contract_overrides=ov, module_id="T01")
+            assert mode == "fail" and blocking == []
+        finally:
+            role_loader.invalidate_cache()
