@@ -39,6 +39,9 @@ else:
 _SKILL_SUBDIR = ("20-知识", "角色技能")
 _SNAPSHOT_REL = Path("00-系统") / ".runtime-state" / "wiring-snapshot.json"
 _DOC_GATE_RE = re.compile(r"硬闸门|判本步失败|必须跑|必跑|硬拦截")
+_GATE_TAG_MANUAL = "[人工/会话门禁]"
+_GATE_TAG_BUILTIN = "[角色内置门禁]"
+_GATE_TAGS_REGISTERED = ("[YAML门禁]", "[产物注册表门禁]")
 
 
 def _strip_wikilink_stem(ref: str) -> str:
@@ -329,6 +332,11 @@ def _audit_artifacts() -> dict[str, Any]:
         }
 
     with_lint = [spec for spec in registry.values() if spec.lint]
+    blocking_lints = [
+        {"artifact": spec.artifact, "domain": spec.domain, "lint": spec.lint}
+        for spec in with_lint
+        if spec.lint_blocking
+    ]
     unregistered = [
         {"artifact": spec.artifact, "domain": spec.domain, "lint": spec.lint}
         for spec in with_lint
@@ -338,42 +346,84 @@ def _audit_artifacts() -> dict[str, Any]:
         "summary": {
             "total": len(registry),
             "with_lint": len(with_lint),
+            "blocking_lints": len(blocking_lints),
             "unregistered_lints": len(unregistered),
             "registered_engine_lints": registered_lints,
         },
+        "blocking_lint_entries": blocking_lints,
         "unregistered_lint_entries": unregistered,
     }
 
 
-def _audit_doc_gates(vault_root: Path) -> list[dict[str, Any]]:
-    """反向对照（advisory）：扫工作流模板正文里的强门禁措辞，提示未进 YAML 登记的暗门禁/人工门禁。"""
+def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
+    """工作流正文门禁措辞分类核对（档位 1 规则）：
+    - unlabeled            : 裸写门禁措辞且无归属标签（进入 --strict 拦截）
+    - role_builtin_pending : 标 [角色内置门禁]，暂未上浮的真门禁，单列待收口
+    - manual_session       : 标 [人工/会话门禁]，引擎不管
+    - registered_ref       : 标 [YAML门禁] / [产物注册表门禁]，指向已登记机器门禁
+    """
     wf_dir = vault_root / "00-系统" / "工作流模板"
-    findings: list[dict[str, Any]] = []
-    if not wf_dir.is_dir():
-        return findings
-    for note in sorted(wf_dir.glob("工作流-*.md")):
-        try:
-            raw = note.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        _, body = split_frontmatter(raw)
-        rel = note.relative_to(vault_root).as_posix()
-        in_fence = False
-        for lineno, line in enumerate(body.splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("```"):
-                in_fence = not in_fence
+    unlabeled: list[dict[str, Any]] = []
+    role_builtin_pending: list[dict[str, Any]] = []
+    manual_session: list[dict[str, Any]] = []
+    registered_ref: list[dict[str, Any]] = []
+
+    if wf_dir.is_dir():
+        for note in sorted(wf_dir.glob("工作流-*.md")):
+            try:
+                raw = note.read_text(encoding="utf-8")
+            except OSError:
                 continue
-            if in_fence or not stripped:
-                continue
-            if _DOC_GATE_RE.search(stripped):
+            _, body = split_frontmatter(raw)
+            rel = note.relative_to(vault_root).as_posix()
+            in_fence = False
+            section_tag: str | None = None
+            for lineno, line in enumerate(body.splitlines(), 1):
+                stripped = line.strip()
+                if stripped.startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence or not stripped:
+                    continue
+                if stripped.startswith("#"):
+                    if _GATE_TAG_MANUAL in stripped:
+                        section_tag = _GATE_TAG_MANUAL
+                    elif _GATE_TAG_BUILTIN in stripped:
+                        section_tag = _GATE_TAG_BUILTIN
+                    elif any(t in stripped for t in _GATE_TAGS_REGISTERED):
+                        section_tag = "registered"
+                    else:
+                        section_tag = None
+
+                has_manual = _GATE_TAG_MANUAL in stripped
+                has_builtin = _GATE_TAG_BUILTIN in stripped
+                has_reg = any(t in stripped for t in _GATE_TAGS_REGISTERED)
+                if not (_DOC_GATE_RE.search(stripped) or has_manual or has_builtin or has_reg):
+                    continue
+
                 snippet = stripped if len(stripped) <= 90 else stripped[:87] + "..."
-                findings.append({
-                    "path": rel,
-                    "body_line": lineno,
-                    "snippet": snippet,
-                })
-    return findings
+                item = {"path": rel, "body_line": lineno, "snippet": snippet}
+                if has_builtin or (not has_manual and not has_reg and section_tag == _GATE_TAG_BUILTIN):
+                    role_builtin_pending.append(item)
+                elif has_manual or (not has_reg and section_tag == _GATE_TAG_MANUAL):
+                    manual_session.append(item)
+                elif has_reg or section_tag == "registered":
+                    registered_ref.append(item)
+                else:
+                    unlabeled.append(item)
+
+    return {
+        "summary": {
+            "unlabeled": len(unlabeled),
+            "role_builtin_pending": len(role_builtin_pending),
+            "manual_session": len(manual_session),
+            "registered_ref": len(registered_ref),
+        },
+        "unlabeled": unlabeled,
+        "role_builtin_pending": role_builtin_pending,
+        "manual_session": manual_session,
+        "registered_ref": registered_ref,
+    }
 
 
 def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
@@ -394,7 +444,7 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
         "rules": _audit_rules(roles, roles_by_alias, root),
         "skills": _audit_skills(root),
         "artifacts": _audit_artifacts(),
-        "doc_gates_advisory": _audit_doc_gates(root),
+        "doc_gates": _audit_doc_gates(root),
     }
 
 
@@ -445,22 +495,35 @@ def render_text_report(report: dict[str, Any]) -> str:
 
     art = report["artifacts"]["summary"]
     lines.append(
-        f"\n[4] 产物注册表与 Lint（注册 {art['total']} 条，声明 lint {art['with_lint']} 条，引擎已注册 _LINTS={art['registered_engine_lints']}）"
+        f"\n[4] 产物注册表与 Lint（注册 {art['total']} 条，声明 lint {art['with_lint']} 条"
+        f"（blocking {art.get('blocking_lints', 0)} 条），引擎已注册 _LINTS={art['registered_engine_lints']}）"
     )
+    if report["artifacts"].get("blocking_lint_entries"):
+        for item in report["artifacts"]["blocking_lint_entries"]:
+            lines.append(f"      - [blocking] {item['domain']}/{item['artifact']} → lint={item['lint']}")
     if report["artifacts"]["unregistered_lint_entries"]:
         lines.append("  ⚠️ 声明了 lint 但引擎未注册：")
         for item in report["artifacts"]["unregistered_lint_entries"]:
             lines.append(f"      - {item['domain']}/{item['artifact']} → lint={item['lint']}")
 
-    doc_gates = report.get("doc_gates_advisory") or []
+    dg = report["doc_gates"]
+    dgs = dg["summary"]
     lines.append(
-        f"\n[5] 工作流正文声称但未在 YAML 登记的门禁措辞（advisory，共 {len(doc_gates)} 处）"
+        f"\n[5] 工作流正文门禁标签分类（裸写违规={dgs['unlabeled']} / 角色内置待收口={dgs['role_builtin_pending']} "
+        f"/ 人工会话={dgs['manual_session']} / 已登记引用={dgs['registered_ref']}）"
     )
-    if doc_gates:
-        for item in doc_gates:
+    if dg["unlabeled"]:
+        lines.append("  ❌ 正文裸写门禁措辞（缺归属标签，--strict 拦截）：")
+        for item in dg["unlabeled"]:
             lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
-    else:
-        lines.append("  ✅ 未发现正文额外门禁措辞。")
+    if dg["role_builtin_pending"]:
+        lines.append("  ⚠️ 角色内置门禁（待收口至引擎统一登记点）：")
+        for item in dg["role_builtin_pending"]:
+            lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
+    if dg["manual_session"]:
+        lines.append("  ℹ️ 人工/会话门禁（不进引擎）：")
+        for item in dg["manual_session"]:
+            lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
 
     return "\n".join(lines)
 
@@ -487,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--strict", action="store_true",
-        help="存在技能禁用策略冲突、applies_to 规则缺挂或未注册产物 lint 时返回非零退出码",
+        help="存在技能禁用策略冲突、applies_to 规则缺挂、未注册产物 lint 或工作流正文裸写门禁时返回非零退出码",
     )
     args = parser.parse_args(argv)
 
@@ -505,7 +568,8 @@ def main(argv: list[str] | None = None) -> int:
         has_conflict = report["skills"]["summary"]["policy_conflicts"] > 0
         has_rule_gap = bool(report["rules"]["summary"]["applies_to_gaps"])
         has_unreg_lint = report["artifacts"]["summary"]["unregistered_lints"] > 0
-        if has_conflict or has_rule_gap or has_unreg_lint:
+        has_unlabeled_gate = report["doc_gates"]["summary"]["unlabeled"] > 0
+        if has_conflict or has_rule_gap or has_unreg_lint or has_unlabeled_gate:
             return 1
     return 0
 

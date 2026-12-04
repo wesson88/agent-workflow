@@ -147,6 +147,45 @@ class TestProduceGaps:
         assert blocking == []
         assert len(advisory) == 1 and "未在 _LINTS 注册" in advisory[0]
 
+    def test_blocking_lint_routes_issues_to_blocking(self, check_vault, monkeypatch):
+        """lint_blocking: true 时，lint 问题进 blocking 而不是 advisory。"""
+        _write(check_vault / "00-系统" / "产物注册表" / "se" / "PRD.md",
+               _entry(extra="lint: nonempty\nlint_blocking: true\n"))
+        _write(check_vault / "10-项目" / "demo" / "PRD.md", "   ")
+        monkeypatch.setitem(
+            ac._LINTS, "nonempty",
+            lambda content: ["内容为空"] if not content.strip() else [],
+        )
+        blocking, advisory = _gaps("产品经理", ("PRD",), "demo", phase="produce")
+        assert advisory == []
+        assert len(blocking) == 1 and "lint(nonempty)" in blocking[0]
+
+    def test_music_final_suno_prompt_lint_uses_effective_style_hard_chars(self, check_vault, monkeypatch):
+        """music_final_suno_prompt 必须读项目生效的 style_hard_chars，而不是写死 1000。"""
+        _write(
+            check_vault / "00-系统" / "产物注册表" / "music" / "final-Suno-prompt.md",
+            _entry(
+                artifact="final-Suno-prompt", domain="music",
+                tpl="{proj_root}/final-Suno-prompt.md", producer="音乐总监",
+                extra="lint: music_final_suno_prompt\nlint_blocking: true\n",
+            ),
+        )
+        _write(
+            check_vault / "00-系统" / "可执行技能" / "lyrics-audit" / "scripts" / "lyrics_audit.py",
+            "def validate_prompt_lyrics(path):\n    return {'valid': True, 'issues': []}\n",
+        )
+        _write(
+            check_vault / "10-项目" / "music" / "demo" / "final-Suno-prompt.md",
+            "## Style\n```\n" + ("a" * 60) + "\n```\n",
+        )
+        monkeypatch.setattr(
+            "engine.music_policy_bridge.resolve_project_music_policy",
+            lambda proj: {"values": {"style_hard_chars": {"value": 50}}},
+        )
+        blocking, advisory = _gaps("音乐总监", ("final-Suno-prompt",), "demo", phase="produce")
+        assert advisory == []
+        assert len(blocking) == 1 and "超项目生效硬上限 50" in blocking[0]
+
 
 class TestOptional:
     """v0.4：`?` 后缀声明缺失 → advisory 不拦。"""

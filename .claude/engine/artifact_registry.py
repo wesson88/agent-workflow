@@ -48,6 +48,7 @@ class ArtifactSpec:
     consumers: tuple[str, ...] = ()
     schema_ref: str | None = None
     lint: str | None = None
+    lint_blocking: bool = False
     note_path: Path | None = None
 
     def resolve(self, proj_roots: dict[str, str], project: str | None = None) -> str:
@@ -121,6 +122,7 @@ def _build_spec(note: Path, proj_roots: dict[str, str]) -> ArtifactSpec:
         consumers=tuple(str(c) for c in consumers_raw),
         schema_ref=(str(fm["schema_ref"]) if fm.get("schema_ref") else None),
         lint=(str(fm["lint"]) if fm.get("lint") else None),
+        lint_blocking=bool(fm.get("lint_blocking", False)),
         note_path=note,
     )
 

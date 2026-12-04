@@ -43,6 +43,8 @@ lint 分发：条目 frontmatter `lint: <名>` → `_LINTS` 查函数执行（fi
 
 from __future__ import annotations
 
+import importlib.util
+import inspect
 import os
 import re
 import sys
@@ -57,8 +59,52 @@ _MODE_ENV = "AGENT_ARTIFACT_CHECK"
 _VALID_MODES = ("off", "warn", "fail")
 _DEFAULT_MODE = "fail"  # v0.4 全量化（2026-07-19）；escape hatch：warn / off
 
-# lint 名 → (内容 → 问题列表)。条目 frontmatter `lint:` 引用这里的键。
-_LINTS: dict[str, Callable[[str], list[str]]] = {}
+
+def _lint_music_final_suno_prompt(
+    content: str,
+    *,
+    project: str,
+    path: Path,
+) -> list[str]:
+    """音乐终稿 final-Suno-prompt.md 产物门禁：
+    1) Style 段字符数 ≤ 项目生效参数 style_hard_chars（动态读取，不写死数值）
+    2) §3 Lyrics 通过 vault lyrics-audit 契约校验
+    """
+    from .music_policy_bridge import resolve_project_music_policy
+    from .role_runner import measure_style_chars
+
+    issues: list[str] = []
+    policy = resolve_project_music_policy(project)
+    style_limit = policy["values"]["style_hard_chars"]["value"]
+    style_chars = measure_style_chars(content)
+    if style_chars is None:
+        issues.append("无法从终稿抽取 Style 代码块")
+    elif style_chars > style_limit:
+        issues.append(f"Style 段 {style_chars} char 超项目生效硬上限 {style_limit}")
+
+    script = VAULT_ROOT / "00-系统" / "可执行技能" / "lyrics-audit" / "scripts" / "lyrics_audit.py"
+    if not script.is_file():
+        issues.append(f"Lyrics 校验脚本缺失：{script}")
+        return issues
+
+    spec = importlib.util.spec_from_file_location("music_lyrics_contract", script)
+    if spec is None or spec.loader is None:
+        issues.append("无法加载 Lyrics 校验脚本")
+        return issues
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    res = module.validate_prompt_lyrics(str(path))
+    if not (isinstance(res, dict) and res.get("valid") is True):
+        raw_issues = res.get("issues", []) if isinstance(res, dict) else [res]
+        issues.append(f"Lyrics 格式校验未通过：{raw_issues}")
+    return issues
+
+
+# lint 名 → (content -> 问题列表) 或 (content, *, project, path -> 问题列表)。
+# 条目 frontmatter `lint:` 引用这里的键；`lint_blocking: true` 时问题进 blocking。
+_LINTS: dict[str, Callable[..., list[str]]] = {
+    "music_final_suno_prompt": _lint_music_final_suno_prompt,
+}
 
 
 def check_mode() -> str:
@@ -125,21 +171,37 @@ def _gaps(
                 blocking.append(msg)
             continue
         if phase == "produce" and spec.lint:
-            advisory.extend(_run_lint(role_name, aid, spec.lint, rendered))
+            lint_msgs = _run_lint(role_name, aid, spec.lint, rendered, project=project)
+            if spec.lint_blocking:
+                blocking.extend(lint_msgs)
+            else:
+                advisory.extend(lint_msgs)
     return blocking, advisory
 
 
-def _run_lint(role_name: str, aid: str, lint_name: str, rendered: str) -> list[str]:
+def _run_lint(
+    role_name: str,
+    aid: str,
+    lint_name: str,
+    rendered: str,
+    *,
+    project: str = "",
+) -> list[str]:
     fn = _LINTS.get(lint_name)
     if fn is None:
         return [f"{role_name}.produce: [[{aid}]] lint '{lint_name}' 未在 _LINTS 注册"]
     if "*" in rendered:
         return []  # 通配产出不做内容 lint（逐实例 lint 留给产出端 v0.4 评估）
     try:
-        content = (VAULT_ROOT / rendered).read_text(encoding="utf-8")
-        return [f"{role_name}.produce: [[{aid}]] lint({lint_name}): {m}"
-                for m in fn(content)]
-    except Exception as e:  # lint 是 side channel，异常降级为消息
+        target = VAULT_ROOT / rendered
+        content = target.read_text(encoding="utf-8")
+        sig = inspect.signature(fn)
+        if "project" in sig.parameters or "path" in sig.parameters:
+            msgs = fn(content, project=project, path=target)
+        else:
+            msgs = fn(content)
+        return [f"{role_name}.produce: [[{aid}]] lint({lint_name}): {m}" for m in msgs]
+    except Exception as e:
         return [f"{role_name}.produce: [[{aid}]] lint '{lint_name}' 执行异常：{e}"]
 
 

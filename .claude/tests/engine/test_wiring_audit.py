@@ -142,10 +142,10 @@ def test_build_wiring_report_detects_all_gaps(mini_vault: Path):
     assert art["total"] == 1
     assert art["unregistered_lints"] == 1
 
-    # 5. 正文未进 YAML 的门禁措辞（advisory）
-    doc_gates = report["doc_gates_advisory"]
-    assert len(doc_gates) == 1
-    assert "必须跑" in doc_gates[0]["snippet"]
+    # 5. 正文未进 YAML 的门禁措辞分类
+    dg = report["doc_gates"]
+    assert dg["summary"]["unlabeled"] == 1
+    assert "必须跑" in dg["unlabeled"][0]["snippet"]
 
 
 def test_strict_mode_and_snapshot_write(mini_vault: Path):
@@ -168,7 +168,7 @@ def test_strict_mode_blocks_on_rule_gap_alone(mini_vault: Path):
     artifact_registry.invalidate_cache()
     assert wiring_audit.main(["--format", "json", "--strict"]) == 1
 
-    # 补齐后端工程师的 rule_refs 后，--strict 归零放行
+    # 补齐后端工程师的 rule_refs 后，因工作流正文仍有裸写门禁，--strict 仍拦
     _write(
         mini_vault / "00-系统" / "角色基因" / "se" / "角色-后端工程师.md",
         "---\nrole: 后端工程师\naliases: [dev_backend]\ndomain: 技术开发\nmodel: codex-cli\n"
@@ -176,4 +176,22 @@ def test_strict_mode_blocks_on_rule_gap_alone(mini_vault: Path):
         'rule_refs:\n  - "[[规则A#核心]]"\n---\n# 后端工程师\n',
     )
     role_loader.invalidate_cache()
+    assert wiring_audit.main(["--format", "json", "--strict"]) == 1
+
+    # 给正文门禁补上合法归属标签后，--strict 归零放行
+    _write(
+        mini_vault / "00-系统" / "工作流模板" / "工作流-测试链.md",
+        "---\ntype: workflow-template\nname: 测试链\ndomain: se\nhalt_on_failure: true\n"
+        "steps:\n"
+        "  - role: 架构师\n"
+        "    review:\n"
+        "      by: 批判者\n"
+        "      max_rounds: 2\n"
+        "      threshold: 80\n"
+        "  - role: 后端工程师\n"
+        "    contract_overrides:\n"
+        "      input_contract:\n"
+        "        task_source: module_manifest\n"
+        "---\n# 测试链\n\n[人工/会话门禁] 拆完必须跑双向审计。\n",
+    )
     assert wiring_audit.main(["--format", "json", "--strict"]) == 0
