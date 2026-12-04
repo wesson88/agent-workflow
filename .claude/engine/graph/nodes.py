@@ -378,12 +378,23 @@ def make_role_node(
                 print("中断后续步骤（halt_on_failure=True）")
             return patch
 
-        print(f"\n✅ {role_name} 完成")
-
         # ── 批判者逐段回路（review）──────────────────────────────────
         if review:
             from .critic import review_loop
-            review_loop(inv, review, domain)
+            review_rc = review_loop(inv, review, domain)
+            if review_rc != 0:
+                on_unmet = str(review.get("on_unmet", "halt")).strip().lower()
+                if on_unmet == "warn":
+                    print(f"\n⚠️  {role_name} 批判者评审未达标（rc={review_rc}），按 on_unmet=warn 继续")
+                else:
+                    print(f"\n❌ {role_name} 批判者评审未达标（rc={review_rc}）")
+                    patch = {"failed": [role_name]}
+                    if halt_on_failure:
+                        patch["halted"] = True
+                        print("中断后续步骤（halt_on_failure=True）")
+                    return patch
+
+        print(f"\n✅ {role_name} 完成")
 
         # ── 层三 post_compress ───────────────────────────────────────
         if post_compress:

@@ -166,7 +166,8 @@ class TestCriticLoop:
         from engine.role_invoke import RoleInvocation
 
         out = self._setup(monkeypatch, [60, 85])
-        review_loop(RoleInvocation(role="视频编剧", task="t", project=P), {"max_rounds": 2}, "video")
+        rc = review_loop(RoleInvocation(role="视频编剧", task="t", project=P), {"max_rounds": 2}, "video")
+        assert rc == 0
         assert out.read_text(encoding="utf-8") == "v2"
         assert (VAULT_ROOT / R / "评审" / "视频编剧-r1.md").is_file()
 
@@ -175,8 +176,35 @@ class TestCriticLoop:
         from engine.role_invoke import RoleInvocation
 
         out = self._setup(monkeypatch, [60, 55])
-        review_loop(RoleInvocation(role="视频编剧", task="t", project=P), {"max_rounds": 2}, "video")
+        rc = review_loop(RoleInvocation(role="视频编剧", task="t", project=P), {"max_rounds": 2}, "video")
+        assert rc == -5
         assert out.read_text(encoding="utf-8") == "v1"
+
+    def test_node_halts_on_unmet_review_by_default(self, proj, monkeypatch):
+        """批判者评审未达标时，默认阻断节点；显式 on_unmet=warn 才放行。"""
+        import engine.graph.nodes as nodes
+        from engine.role_invoke import RoleResult
+
+        self._setup(monkeypatch, [60, 55])
+        monkeypatch.setattr(
+            nodes, "invoke_role",
+            lambda inv, mode="auto": RoleResult(status="success", returncode=0, role=inv.role, elapsed_s=0.1),
+        )
+        halt_node = nodes.make_role_node(
+            "视频编剧", halt_on_failure=True, domain="video",
+            review={"by": "批判者", "max_rounds": 2, "threshold": 80},
+        )
+        patch = halt_node({"project": P, "task": "t", "halted": False})
+        assert patch["failed"] == ["视频编剧"]
+        assert patch.get("halted") is True
+
+        self._setup(monkeypatch, [60, 55])
+        warn_node = nodes.make_role_node(
+            "视频编剧", halt_on_failure=True, domain="video",
+            review={"by": "批判者", "max_rounds": 2, "threshold": 80, "on_unmet": "warn"},
+        )
+        patch_warn = warn_node({"project": P, "task": "t", "halted": False})
+        assert patch_warn == {"succeeded": ["视频编剧"]}
 
 
 # ── 端到端：真实模板 + mock 执行层 + 假 LLM ───────────────────────────

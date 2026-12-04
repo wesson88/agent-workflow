@@ -67,6 +67,12 @@ class RoleResult:
     tokens: dict | None = None
     error: str | None = None
 
+    def __post_init__(self) -> None:
+        if (self.status == "success") != (self.returncode == 0):
+            raise ValueError(
+                f"RoleResult 状态与退出码矛盾：status={self.status!r}, returncode={self.returncode}"
+            )
+
     @property
     def ok(self) -> bool:
         return self.status == "success"
@@ -240,11 +246,12 @@ def invoke_role(
 
     elapsed = time.monotonic() - t0
 
-    # 产物注册表 v0.3/v0.4：产出端检查（warn 打日志；fail 降 success → failed）
+    # 产物注册表 v0.3/v0.4：产出端检查（warn 打日志；fail 降 success → failed，rc=-4）
     if rc == 0 and not inv.contract_overrides:
         check_mode, produce_issues = run_check("produce", inv.role, inv.project)
         if produce_issues and check_mode == "fail":
             status = "failed"
+            rc = -4
             error = ("产出端产物缺失（AGENT_ARTIFACT_CHECK=fail）："
                      + "；".join(produce_issues))
 

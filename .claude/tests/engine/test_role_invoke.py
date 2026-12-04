@@ -95,6 +95,13 @@ class TestStatusMapping:
         assert result.status == expected
         assert result.returncode == rc
 
+    @pytest.mark.parametrize("status,rc", [
+        ("failed", 0), ("permanent_failed", 0), ("success", 1), ("success", -4),
+    ])
+    def test_role_result_invariant_rejects_contradiction(self, status, rc):
+        with pytest.raises(ValueError, match="状态与退出码矛盾"):
+            RoleResult(status=status, returncode=rc, role="后端工程师", elapsed_s=0.1)
+
 
 class TestPermanentFailures:
     def test_unknown_role(self, monkeypatch):

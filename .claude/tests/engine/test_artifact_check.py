@@ -298,9 +298,25 @@ class TestInvokeRoleWiring:
         monkeypatch.setattr("engine.artifact_check.run_check", selective)
         result = invoke_role(RoleInvocation(role="后端工程师", task="t", project="p"))
         assert result.status == "failed"
-        assert result.returncode == 0
+        assert not result.ok
+        assert result.returncode == -4
         assert "产出端产物缺失" in (result.error or "")
         assert len(fake_skill) == 1
+
+    def test_node_halts_when_produce_check_fails(self, fake_skill, monkeypatch):
+        """产出端缺失必须真实阻断工作流节点（不再以 rc=0 放行）。"""
+        from engine.graph.nodes import make_role_node
+
+        def selective(phase, role, project):
+            if phase == "produce":
+                return "fail", [f"{role}.produce: 缺"]
+            return "fail", []
+
+        monkeypatch.setattr("engine.artifact_check.run_check", selective)
+        node = make_role_node("后端工程师", halt_on_failure=True)
+        patch = node({"project": "p", "task": "t", "halted": False})
+        assert patch["failed"] == ["后端工程师"]
+        assert patch.get("halted") is True
 
     def test_contract_overrides_skip_all_checks(self, fake_skill, monkeypatch):
         """契约参数化调用（module_manifest 等）→ 消费/产出检查整体跳过。"""

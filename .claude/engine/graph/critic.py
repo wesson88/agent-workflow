@@ -89,7 +89,7 @@ def critique(critic: str, target: str, project: str, domain: str | None,
 
 
 def review_loop(inv: RoleInvocation, review: dict, domain: str | None) -> int:
-    """在角色首次成功之后调用。返回最终 returncode（0 = 产物可用，含回滚后的旧版）。"""
+    """在角色首次成功之后调用。返回最终 returncode（0 = 达标；-5 = 未达标/未给分/回滚）。"""
     critic = str(review.get("by", "批判者"))
     max_rounds = int(review.get("max_rounds", 2))
     threshold = int(review.get("threshold", 80))
@@ -125,4 +125,4 @@ def review_loop(inv: RoleInvocation, review: dict, domain: str | None) -> int:
             restore(prev)
             break
         score, text = new_score, new_text
-    return 0
+    return 0 if (score is not None and score >= threshold) else -5
