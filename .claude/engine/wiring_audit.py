@@ -1,0 +1,449 @@
+"""
+engine/wiring_audit.py — 零 LLM 成本的引擎真实接线审计（派生真相快照）
+
+目的：把「引擎实际会执行的机制」和「只是写在 vault 库里的规范」彻底分开，
+直接复用引擎真实加载器（workflow / role_loader / artifact_registry / artifact_check），
+输出当前系统的接线全景：
+  1. workflows ：每个工作流模板里真正会被引擎执行的门禁，及被 contract_overrides 跳过的检查
+  2. rules     ：每条规则的 applies_to 声明 vs 实际被哪些角色的 rule_refs 挂载（标出缺口与孤岛）
+  3. skills    ：角色技能的自动召回面（always / keyword_or_pattern / manual_only）及禁用策略冲突
+  4. artifacts ：产物注册表覆盖概况、声明了 lint 但引擎 _LINTS 未注册的条目
+
+运行方式（在 agent-workflow 根目录）：
+  python .claude/engine/wiring_audit.py
+  python .claude/engine/wiring_audit.py --format json
+  python .claude/engine/wiring_audit.py --write-snapshot
+  python .claude/engine/wiring_audit.py --strict
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# 允许直接 `python .claude/engine/wiring_audit.py` 运行
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from engine import artifact_check, artifact_registry, config, role_loader, workflow
+    from engine.obsidian_io import atomic_write_text, split_frontmatter
+else:
+    from . import artifact_check, artifact_registry, config, role_loader, workflow
+    from .obsidian_io import atomic_write_text, split_frontmatter
+
+
+_DISABLE_AUTO_RE = re.compile(
+    r"disable-model-invocation\s*[:：]\s*true|禁止(?:模型)?自动调用|禁用模型主动调用",
+    re.IGNORECASE,
+)
+_SKILL_SUBDIR = ("20-知识", "角色技能")
+_SNAPSHOT_REL = Path("00-系统") / ".runtime-state" / "wiring-snapshot.json"
+
+
+def _strip_wikilink_stem(ref: str) -> str:
+    """从 `"[[独立库边界判定规则#3. 五条判定尺子|别名]]"` 提取纯 stem。"""
+    inner = ref.strip().strip("\"'").strip()
+    if inner.startswith("[[") and inner.endswith("]]"):
+        inner = inner[2:-2]
+    inner = inner.split("|", 1)[0].split("#", 1)[0].strip()
+    if "/" in inner:
+        inner = inner.rsplit("/", 1)[-1]
+    return inner
+
+
+def _normalize_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        s = value.strip()
+        return [s] if s else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            if item is None:
+                continue
+            s = str(item).strip()
+            if s:
+                out.append(s)
+        return out
+    s = str(value).strip()
+    return [s] if s else []
+
+
+def _audit_workflows(roles_by_alias: dict[str, role_loader.Role]) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for wf in workflow.list_workflows():
+        steps_out: list[dict[str, Any]] = []
+        skipped_artifact_steps: list[str] = []
+        for idx, step in enumerate(wf.steps, 1):
+            entry: dict[str, Any] = {"index": idx, "type": step.type}
+            gates: list[str] = []
+
+            if step.type == "linear":
+                role_key = step.role or ""
+                role_obj = roles_by_alias.get(role_key)
+                entry["role"] = role_obj.name if role_obj else role_key
+                entry["executor"] = role_obj.executor if role_obj else "unknown"
+
+                if step.contract_overrides:
+                    entry["artifact_check"] = "skipped_by_contract_overrides"
+                    skipped_artifact_steps.append(f"#{idx} {entry['role']}")
+                elif role_obj and (role_obj.consumes or role_obj.produces):
+                    req_c = len(role_obj.consumes) - len(role_obj.optional_consumes)
+                    req_p = len(role_obj.produces) - len(role_obj.optional_produces)
+                    entry["artifact_check"] = f"active(consume_req={req_c},produce_req={req_p})"
+                    gates.append(f"artifact_check(c={req_c},p={req_p})")
+                else:
+                    entry["artifact_check"] = "none_declared"
+
+                if step.skip_if:
+                    gates.append("skip_if")
+                if step.pre_flight:
+                    gates.append("pre_flight")
+                if step.review:
+                    on_unmet = str(step.review.get("on_unmet", "halt")).strip().lower()
+                    threshold = step.review.get("threshold", 80)
+                    max_rounds = step.review.get("max_rounds", 2)
+                    gates.append(
+                        f"review(by={step.review.get('by', '批判者')},"
+                        f"threshold={threshold},max_rounds={max_rounds},on_unmet={on_unmet})"
+                    )
+                if step.post_compress:
+                    gates.append("post_compress")
+
+            elif step.type == "human_gate":
+                entry["name"] = step.name or step.gate or "human_gate"
+                gates.append(f"human_gate({step.gate or 'approve'})")
+
+            elif step.type == "module_development_loop":
+                entry["name"] = step.name or "module_development_loop"
+                gates.append("human_gate(select_module+confirm_module_done)")
+                if step.engineer_contract_overrides:
+                    entry["artifact_check"] = "skipped_by_contract_overrides"
+                    skipped_artifact_steps.append(f"#{idx} {entry['name']}(engineer)")
+
+            elif step.type == "generation_loop":
+                entry["name"] = step.name or "generation_loop"
+                gates.append("generation_loop_review")
+
+            elif step.type == "generation":
+                entry["name"] = step.name or "generation"
+                gates.append("generation_adapter")
+
+            elif step.type == "discussion":
+                entry["name"] = step.name or "discussion"
+                entry["roles"] = list(step.roles)
+                gates.append(f"discussion(max_rounds={step.max_rounds})")
+
+            elif step.type == "brainstorm-loop":
+                entry["name"] = step.name or "brainstorm-loop"
+                entry["roles"] = list(step.roles)
+                gates.append(
+                    f"brainstorm-loop(max_rounds={step.max_rounds},"
+                    f"readiness>={step.readiness_threshold})"
+                )
+
+            entry["active_gates"] = gates
+            steps_out.append(entry)
+
+        results.append({
+            "name": wf.name,
+            "domain": wf.domain,
+            "halt_on_failure": wf.halt_on_failure,
+            "step_count": len(wf.steps),
+            "skipped_artifact_check_steps": skipped_artifact_steps,
+            "steps": steps_out,
+        })
+    return results
+
+
+def _audit_rules(
+    roles: list[role_loader.Role],
+    roles_by_alias: dict[str, role_loader.Role],
+    vault_root: Path,
+) -> dict[str, Any]:
+    # role_loader 消费的 rule_refs 反向索引：rule_stem -> [role_name, ...]
+    wired_by_stem: dict[str, list[str]] = {}
+    for role in roles:
+        seen_for_role: set[str] = set()
+        for ref in role.rule_refs:
+            stem = _strip_wikilink_stem(ref)
+            if stem and stem not in seen_for_role:
+                seen_for_role.add(stem)
+                wired_by_stem.setdefault(stem, []).append(role.name)
+
+    rdir = vault_root / "00-系统" / "规则"
+    items: list[dict[str, Any]] = []
+    if rdir.is_dir():
+        for note in sorted(rdir.rglob("*.md")):
+            if note.name.startswith(".") or note.name.startswith("_"):
+                continue
+            try:
+                fm, _ = split_frontmatter(note.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            rel = note.relative_to(vault_root).as_posix()
+            stem = note.stem
+            wired_roles = sorted(wired_by_stem.get(stem, []))
+            declared = _normalize_list(fm.get("applies_to") if isinstance(fm, dict) else None)
+
+            declared_roles: list[str] = []
+            non_role_targets: list[str] = []
+            for target in declared:
+                matched_role = roles_by_alias.get(target)
+                if matched_role is not None:
+                    if matched_role.name not in declared_roles:
+                        declared_roles.append(matched_role.name)
+                else:
+                    non_role_targets.append(target)
+
+            unwired_declared = sorted(set(declared_roles) - set(wired_roles))
+            if wired_roles and not unwired_declared:
+                status = "wired"
+            elif wired_roles and unwired_declared:
+                status = "partially_wired"
+            else:
+                status = "unwired"
+
+            items.append({
+                "path": rel,
+                "stem": stem,
+                "status": status,
+                "wired_roles": wired_roles,
+                "declared_applies_to": declared,
+                "unwired_declared_roles": unwired_declared,
+                "non_role_targets": non_role_targets,
+            })
+
+    summary = {
+        "total": len(items),
+        "wired": sum(1 for x in items if x["status"] == "wired"),
+        "partially_wired": sum(1 for x in items if x["status"] == "partially_wired"),
+        "unwired": sum(1 for x in items if x["status"] == "unwired"),
+        "applies_to_gaps": [
+            {
+                "path": x["path"],
+                "wired_roles": x["wired_roles"],
+                "unwired_declared_roles": x["unwired_declared_roles"],
+            }
+            for x in items
+            if x["unwired_declared_roles"]
+        ],
+    }
+    return {"summary": summary, "items": items}
+
+
+def _audit_skills(vault_root: Path) -> dict[str, Any]:
+    sdir = vault_root.joinpath(*_SKILL_SUBDIR)
+    always_list: list[str] = []
+    auto_list: list[str] = []
+    manual_list: list[str] = []
+    policy_conflicts: list[dict[str, Any]] = []
+
+    if sdir.is_dir():
+        for note in sorted(sdir.rglob("*.md")):
+            # 跳过隐藏文件、下划线文件、域根索引 F-*.md
+            if note.name.startswith(".") or note.name.startswith("_") or note.name.startswith("F-"):
+                continue
+            try:
+                raw = note.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            fm, body = split_frontmatter(raw)
+            fm = fm if isinstance(fm, dict) else {}
+            rel = note.relative_to(vault_root).as_posix()
+
+            trigger = fm.get("trigger") if isinstance(fm.get("trigger"), dict) else {}
+            always = trigger.get("always") is True
+            keywords = _normalize_list(trigger.get("keywords"))
+            file_patterns = _normalize_list(trigger.get("file_patterns"))
+            auto_enabled = always or bool(keywords) or bool(file_patterns)
+
+            if always:
+                always_list.append(rel)
+            elif keywords or file_patterns:
+                auto_list.append(rel)
+            else:
+                manual_list.append(rel)
+
+            fm_disabled = fm.get("disable-model-invocation") is True or fm.get("disable_model_invocation") is True
+            body_disabled = bool(_DISABLE_AUTO_RE.search(body))
+            if (fm_disabled or body_disabled) and auto_enabled:
+                policy_conflicts.append({
+                    "path": rel,
+                    "always": always,
+                    "keywords_count": len(keywords),
+                    "file_patterns_count": len(file_patterns),
+                    "reason": "声明禁止自动调用但仍配置了可自动召回的 trigger",
+                })
+
+    return {
+        "summary": {
+            "total": len(always_list) + len(auto_list) + len(manual_list),
+            "always": len(always_list),
+            "keyword_or_pattern": len(auto_list),
+            "manual_only": len(manual_list),
+            "policy_conflicts": len(policy_conflicts),
+        },
+        "policy_conflicts": policy_conflicts,
+    }
+
+
+def _audit_artifacts() -> dict[str, Any]:
+    registered_lints = sorted(artifact_check._LINTS.keys())
+    try:
+        registry = artifact_registry.load_registry()
+    except artifact_registry.ArtifactRegistryError as e:
+        return {
+            "summary": {
+                "total": 0,
+                "with_lint": 0,
+                "unregistered_lints": 0,
+                "registered_engine_lints": registered_lints,
+                "error": str(e),
+            },
+            "unregistered_lint_entries": [],
+        }
+
+    with_lint = [spec for spec in registry.values() if spec.lint]
+    unregistered = [
+        {"artifact": spec.artifact, "domain": spec.domain, "lint": spec.lint}
+        for spec in with_lint
+        if spec.lint not in artifact_check._LINTS
+    ]
+    return {
+        "summary": {
+            "total": len(registry),
+            "with_lint": len(with_lint),
+            "unregistered_lints": len(unregistered),
+            "registered_engine_lints": registered_lints,
+        },
+        "unregistered_lint_entries": unregistered,
+    }
+
+
+def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
+    """构建当前 vault + 引擎的真实接线报告（纯只读，不调 LLM）。"""
+    root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
+    roles = role_loader.list_roles()
+    roles_by_alias: dict[str, role_loader.Role] = {}
+    for r in roles:
+        for alias in r.all_names:
+            roles_by_alias[alias] = r
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "vault_root": str(root),
+        "artifact_check_mode": artifact_check.check_mode(),
+        "roles_count": len(roles),
+        "workflows": _audit_workflows(roles_by_alias),
+        "rules": _audit_rules(roles, roles_by_alias, root),
+        "skills": _audit_skills(root),
+        "artifacts": _audit_artifacts(),
+    }
+
+
+def render_text_report(report: dict[str, Any]) -> str:
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("Engine Wiring Audit（引擎真实接线快照 · 零 LLM 成本）")
+    lines.append("=" * 68)
+    lines.append(f"生成时间          : {report['generated_at']}")
+    lines.append(f"VAULT_ROOT        : {report['vault_root']}")
+    lines.append(f"artifact_check    : {report['artifact_check_mode']}")
+    lines.append(f"已加载角色数      : {report['roles_count']}")
+
+    lines.append("\n[1] 工作流模板与实际生效门禁")
+    for wf in report["workflows"]:
+        lines.append(
+            f"  - {wf['name']} (domain={wf['domain']}, halt_on_failure={wf['halt_on_failure']}, steps={wf['step_count']})"
+        )
+        for st in wf["steps"]:
+            label = st.get("role") or st.get("name") or st["type"]
+            gates_txt = ", ".join(st["active_gates"]) if st["active_gates"] else "无自动门禁"
+            extra = f" [⚠️ {st['artifact_check']}]" if st.get("artifact_check") == "skipped_by_contract_overrides" else ""
+            lines.append(f"      #{st['index']} [{st['type']}] {label} → {gates_txt}{extra}")
+
+    rs = report["rules"]["summary"]
+    lines.append(
+        f"\n[2] 规则接线面（总计 {rs['total']}：已完整挂载 {rs['wired']} / 部分挂载 {rs['partially_wired']} / 未挂载 {rs['unwired']}）"
+    )
+    if rs["applies_to_gaps"]:
+        lines.append("  ⚠️ applies_to 声明了角色但对应角色基因未挂 rule_refs：")
+        for gap in rs["applies_to_gaps"]:
+            lines.append(
+                f"      - {gap['path']}：已挂 {gap['wired_roles'] or '无'} | 缺挂 {gap['unwired_declared_roles']}"
+            )
+    else:
+        lines.append("  ✅ 无 applies_to 角色缺挂。")
+
+    ss = report["skills"]["summary"]
+    lines.append(
+        f"\n[3] 角色技能召回面（总计 {ss['total']}：always={ss['always']} / 自动召回={ss['keyword_or_pattern']} / 仅手动={ss['manual_only']}）"
+    )
+    if report["skills"]["policy_conflicts"]:
+        lines.append(f"  ❌ 发现 {ss['policy_conflicts']} 条禁用策略冲突：")
+        for c in report["skills"]["policy_conflicts"]:
+            lines.append(f"      - {c['path']}（always={c['always']}, kw={c['keywords_count']}, fp={c['file_patterns_count']}）")
+    else:
+        lines.append("  ✅ 无禁用自动调用策略冲突。")
+
+    art = report["artifacts"]["summary"]
+    lines.append(
+        f"\n[4] 产物注册表与 Lint（注册 {art['total']} 条，声明 lint {art['with_lint']} 条，引擎已注册 _LINTS={art['registered_engine_lints']}）"
+    )
+    if report["artifacts"]["unregistered_lint_entries"]:
+        lines.append("  ⚠️ 声明了 lint 但引擎未注册：")
+        for item in report["artifacts"]["unregistered_lint_entries"]:
+            lines.append(f"      - {item['domain']}/{item['artifact']} → lint={item['lint']}")
+
+    return "\n".join(lines)
+
+
+def write_snapshot(report: dict[str, Any], vault_root: Path | None = None) -> Path:
+    root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
+    target = root / _SNAPSHOT_REL
+    atomic_write_text(target, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+    parser = argparse.ArgumentParser(description="零 LLM 成本的引擎真实接线审计")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
+    parser.add_argument(
+        "--write-snapshot", action="store_true",
+        help="将 JSON 快照写入 00-系统/.runtime-state/wiring-snapshot.json",
+    )
+    parser.add_argument(
+        "--strict", action="store_true",
+        help="存在技能禁用策略冲突时返回非零退出码",
+    )
+    args = parser.parse_args(argv)
+
+    report = build_wiring_report()
+    if args.write_snapshot:
+        path = write_snapshot(report)
+        print(f"已写入快照：{path}", file=sys.stderr)
+
+    if args.format == "json":
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(render_text_report(report))
+
+    if args.strict and report["skills"]["summary"]["policy_conflicts"] > 0:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

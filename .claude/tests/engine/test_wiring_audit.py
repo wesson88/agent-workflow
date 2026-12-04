@@ -1,0 +1,151 @@
+"""
+test_wiring_audit.py — 引擎真实接线审计（零 LLM 成本）单元测试
+
+覆盖：
+- 工作流门禁识别：artifact_check、review（含 on_unmet）、contract_overrides 跳过标注
+- 规则接线面：applies_to 已挂 / 部分挂 / 未挂缺口识别
+- 技能召回面：always / keyword / manual_only 分类，以及 disable-model-invocation 冲突检出
+- 产物注册表 lint 未注册检出
+- CLI --strict 退出码与 --write-snapshot 落盘
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from engine import artifact_check, artifact_registry, config, role_loader, wiring_audit, workflow
+
+
+def _write(p: Path, text: str) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """构造最小隔离 vault，避免依赖本机真实 vault 变动。"""
+    monkeypatch.setattr(config, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(role_loader, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(role_loader, "role_genes_dir", lambda: tmp_path / "00-系统" / "角色基因")
+    monkeypatch.setattr(workflow, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(artifact_registry, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(artifact_check, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr("engine.obsidian_io.VAULT_ROOT", tmp_path)
+    role_loader.invalidate_cache()
+    artifact_registry.invalidate_cache()
+
+    # 产物注册表
+    _write(
+        tmp_path / "00-系统" / "产物注册表" / "_config.md",
+        '---\nproj_roots:\n  se: "10-项目/{project}"\n---\n',
+    )
+    _write(
+        tmp_path / "00-系统" / "产物注册表" / "se" / "PRD.md",
+        '---\nartifact: PRD\ndomain: se\npath_template: "{proj_root}/PRD.md"\n'
+        'format: md\nproducer: 架构师\nconsumers: [后端工程师]\nlint: missing_lint\n---\n',
+    )
+
+    # 角色基因：架构师挂了规则 A；后端工程师没挂规则 A
+    _write(
+        tmp_path / "00-系统" / "角色基因" / "se" / "角色-架构师.md",
+        "---\nrole: 架构师\naliases: [architect]\ndomain: 技术开发\nmodel: codex-cli\n"
+        'produces:\n  - "[[PRD]]"\n'
+        'rule_refs:\n  - "[[规则A#核心]]"\n---\n# 架构师\n',
+    )
+    _write(
+        tmp_path / "00-系统" / "角色基因" / "se" / "角色-后端工程师.md",
+        "---\nrole: 后端工程师\naliases: [dev_backend]\ndomain: 技术开发\nmodel: codex-cli\n"
+        'consumes:\n  - "[[PRD]]"\n'
+        "rule_refs: []\n---\n# 后端工程师\n",
+    )
+
+    # 规则：规则A 声明适用于 架构师 + 后端工程师（后端缺挂）；规则B 无引用孤岛
+    _write(
+        tmp_path / "00-系统" / "规则" / "se" / "规则A.md",
+        "---\ntype: rule\napplies_to: [架构师, 后端工程师]\n---\n# 规则A\n",
+    )
+    _write(
+        tmp_path / "00-系统" / "规则" / "se" / "规则B.md",
+        "---\ntype: rule\napplies_to: [未定义角色]\n---\n# 规则B\n",
+    )
+
+    # 工作流模板：包含 review 与 contract_overrides 跳过
+    _write(
+        tmp_path / "00-系统" / "工作流模板" / "工作流-测试链.md",
+        "---\ntype: workflow-template\nname: 测试链\ndomain: se\nhalt_on_failure: true\n"
+        "steps:\n"
+        "  - role: 架构师\n"
+        "    review:\n"
+        "      by: 批判者\n"
+        "      max_rounds: 2\n"
+        "      threshold: 80\n"
+        "  - role: 后端工程师\n"
+        "    contract_overrides:\n"
+        "      input_contract:\n"
+        "        task_source: module_manifest\n"
+        "---\n# 测试链\n",
+    )
+
+    # 技能：1 条正常自动召回，1 条纯手动，1 条禁用冲突
+    _write(
+        tmp_path / "20-知识" / "角色技能" / "se" / "后端工程师" / "B01-正常.md",
+        "---\ntype: skill\ntrigger:\n  always: false\n  keywords: [SQL]\n---\n# 正常\n",
+    )
+    _write(
+        tmp_path / "20-知识" / "角色技能" / "se" / "后端工程师" / "B02-手动.md",
+        "---\ntype: skill\ntrigger:\n  always: false\n  keywords: []\n---\n"
+        "# 手动\ndisable-model-invocation: true\n",
+    )
+    _write(
+        tmp_path / "20-知识" / "角色技能" / "se" / "后端工程师" / "B03-冲突.md",
+        "---\ntype: skill\ntrigger:\n  always: false\n  keywords: [deploy]\n---\n"
+        "# 冲突\n该技能设置 disable-model-invocation: true，禁止自动调用。\n",
+    )
+
+    yield tmp_path
+    role_loader.invalidate_cache()
+    artifact_registry.invalidate_cache()
+
+
+def test_build_wiring_report_detects_all_gaps(mini_vault: Path):
+    report = wiring_audit.build_wiring_report(mini_vault)
+
+    # 1. 工作流门禁与 contract_overrides 跳过
+    assert len(report["workflows"]) == 1
+    wf = report["workflows"][0]
+    assert wf["name"] == "测试链"
+    assert wf["skipped_artifact_check_steps"] == ["#2 后端工程师"]
+    assert any("review(by=批判者,threshold=80,max_rounds=2,on_unmet=halt)" in g for g in wf["steps"][0]["active_gates"])
+
+    # 2. 规则接线面：规则A 部分挂载（后端缺挂），规则B 未挂载
+    rs = report["rules"]["summary"]
+    assert rs["total"] == 2
+    assert rs["partially_wired"] == 1
+    assert rs["unwired"] == 1
+    assert len(rs["applies_to_gaps"]) == 1
+    assert rs["applies_to_gaps"][0]["unwired_declared_roles"] == ["后端工程师"]
+
+    # 3. 技能召回面与禁用冲突
+    ss = report["skills"]["summary"]
+    assert ss["total"] == 3
+    assert ss["keyword_or_pattern"] == 2
+    assert ss["manual_only"] == 1
+    assert ss["policy_conflicts"] == 1
+    assert report["skills"]["policy_conflicts"][0]["path"].endswith("B03-冲突.md")
+
+    # 4. 产物注册表未注册 lint
+    art = report["artifacts"]["summary"]
+    assert art["total"] == 1
+    assert art["unregistered_lints"] == 1
+
+
+def test_strict_mode_and_snapshot_write(mini_vault: Path):
+    rc = wiring_audit.main(["--format", "json", "--strict", "--write-snapshot"])
+    assert rc == 1
+    snap = mini_vault / "00-系统" / ".runtime-state" / "wiring-snapshot.json"
+    assert snap.is_file()
+    data = json.loads(snap.read_text(encoding="utf-8"))
+    assert data["skills"]["summary"]["policy_conflicts"] == 1
