@@ -150,3 +150,25 @@ def test_strict_mode_and_snapshot_write(mini_vault: Path):
     assert snap.is_file()
     data = json.loads(snap.read_text(encoding="utf-8"))
     assert data["skills"]["summary"]["policy_conflicts"] == 1
+
+
+def test_strict_mode_blocks_on_rule_gap_alone(mini_vault: Path):
+    """即使没有技能冲突和未注册 lint，仅存在 applies_to 缺挂时 --strict 也返回 1。"""
+    (mini_vault / "20-知识" / "角色技能" / "se" / "后端工程师" / "B03-冲突.md").unlink()
+    _write(
+        mini_vault / "00-系统" / "产物注册表" / "se" / "PRD.md",
+        '---\nartifact: PRD\ndomain: se\npath_template: "{proj_root}/PRD.md"\n'
+        'format: md\nproducer: 架构师\nconsumers: [后端工程师]\n---\n',
+    )
+    artifact_registry.invalidate_cache()
+    assert wiring_audit.main(["--format", "json", "--strict"]) == 1
+
+    # 补齐后端工程师的 rule_refs 后，--strict 归零放行
+    _write(
+        mini_vault / "00-系统" / "角色基因" / "se" / "角色-后端工程师.md",
+        "---\nrole: 后端工程师\naliases: [dev_backend]\ndomain: 技术开发\nmodel: codex-cli\n"
+        'consumes:\n  - "[[PRD]]"\n'
+        'rule_refs:\n  - "[[规则A#核心]]"\n---\n# 后端工程师\n',
+    )
+    role_loader.invalidate_cache()
+    assert wiring_audit.main(["--format", "json", "--strict"]) == 0

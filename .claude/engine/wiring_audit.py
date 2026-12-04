@@ -444,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--strict", action="store_true",
-        help="存在技能禁用策略冲突时返回非零退出码",
+        help="存在技能禁用策略冲突、applies_to 规则缺挂或未注册产物 lint 时返回非零退出码",
     )
     args = parser.parse_args(argv)
 
@@ -458,8 +458,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(render_text_report(report))
 
-    if args.strict and report["skills"]["summary"]["policy_conflicts"] > 0:
-        return 1
+    if args.strict:
+        has_conflict = report["skills"]["summary"]["policy_conflicts"] > 0
+        has_rule_gap = bool(report["rules"]["summary"]["applies_to_gaps"])
+        has_unreg_lint = report["artifacts"]["summary"]["unregistered_lints"] > 0
+        if has_conflict or has_rule_gap or has_unreg_lint:
+            return 1
     return 0
 
 
