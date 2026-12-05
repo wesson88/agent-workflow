@@ -29,10 +29,10 @@ from typing import Any
 # 允许直接 `python .claude/engine/wiring_audit.py` 运行
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from engine import artifact_check, artifact_registry, config, role_loader, skill_trigger, workflow
+    from engine import artifact_check, artifact_registry, config, role_loader, skill_trigger, wikilink, workflow
     from engine.obsidian_io import atomic_write_text, split_frontmatter
 else:
-    from . import artifact_check, artifact_registry, config, role_loader, skill_trigger, workflow
+    from . import artifact_check, artifact_registry, config, role_loader, skill_trigger, wikilink, workflow
     from .obsidian_io import atomic_write_text, split_frontmatter
 
 
@@ -159,6 +159,13 @@ def _audit_workflows(roles_by_alias: dict[str, role_loader.Role]) -> list[dict[s
                     f"readiness>={step.readiness_threshold})"
                 )
 
+            mode = artifact_check.check_mode()
+            if mode != "fail" and entry.get("artifact_check") not in (None, "none_declared"):
+                state = "disabled" if mode == "off" else "advisory"
+                entry["artifact_check"] = f"{state}({entry['artifact_check']})"
+                gates = [gate for gate in gates if not gate.startswith("artifact_check(")]
+                if mode == "warn":
+                    gates.append("artifact_check(advisory)")
             entry["active_gates"] = gates
             steps_out.append(entry)
 
@@ -243,8 +250,31 @@ def _audit_rules(
                 "non_role_targets": non_role_targets,
             })
 
+    unresolved_refs: list[dict[str, str]] = []
+    for role in roles:
+        for ref in role.rule_refs:
+            links = wikilink.parse_wikilinks(ref)
+            if len(links) != 1:
+                unresolved_refs.append({"role": role.name, "ref": ref, "reason": "非法 wikilink 格式"})
+                continue
+            link = links[0]
+            try:
+                path = wikilink.resolve_target(link.target, vault_root)
+                if path is None:
+                    reason = "目标文件不存在"
+                elif link.section and not wikilink.extract_section(
+                    path.read_text(encoding="utf-8"), link.section
+                )[1]:
+                    reason = "章节锚点未命中；运行时会回退全文"
+                else:
+                    continue
+            except (OSError, wikilink.DuplicateStemError) as exc:
+                reason = str(exc)
+            unresolved_refs.append({"role": role.name, "ref": ref, "reason": reason})
+
     summary = {
         "total": len(items),
+        "unresolved_refs": unresolved_refs,
         "wired": sum(1 for x in items if x["status"] == "wired"),
         "partially_wired": sum(1 for x in items if x["status"] == "partially_wired"),
         "unwired": sum(1 for x in items if x["status"] == "unwired"),
@@ -367,6 +397,11 @@ def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
     role_builtin_pending: list[dict[str, Any]] = []
     manual_session: list[dict[str, Any]] = []
     registered_ref: list[dict[str, Any]] = []
+    invalid_registered_ref: list[dict[str, Any]] = []
+    try:
+        registry = artifact_registry.load_registry()
+    except artifact_registry.ArtifactRegistryError:
+        registry = {}
 
     if wf_dir.is_dir():
         for note in sorted(wf_dir.glob("工作流-*.md")):
@@ -391,7 +426,7 @@ def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
                     elif _GATE_TAG_BUILTIN in stripped:
                         section_tag = _GATE_TAG_BUILTIN
                     elif any(t in stripped for t in _GATE_TAGS_REGISTERED):
-                        section_tag = "registered"
+                        section_tag = None  # 机器门禁标签只认证所在行，不继承到正文段落
                     else:
                         section_tag = None
 
@@ -403,12 +438,24 @@ def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
 
                 snippet = stripped if len(stripped) <= 90 else stripped[:87] + "..."
                 item = {"path": rel, "body_line": lineno, "snippet": snippet}
-                if has_builtin or (not has_manual and not has_reg and section_tag == _GATE_TAG_BUILTIN):
+                if has_reg:
+                    valid = False
+                    if (not has_manual and not has_builtin
+                            and "[YAML门禁]" not in stripped
+                            and "[产物注册表门禁]" in stripped):
+                        match = re.search(r"\blint:\s*([A-Za-z_][A-Za-z0-9_]*)", stripped)
+                        valid = bool(match) and any(
+                            spec.lint == match.group(1) and spec.lint_blocking
+                            for spec in registry.values()
+                        )
+                    if valid:
+                        registered_ref.append(item)
+                    else:
+                        invalid_registered_ref.append(item)
+                elif has_builtin or (not has_manual and section_tag == _GATE_TAG_BUILTIN):
                     role_builtin_pending.append(item)
-                elif has_manual or (not has_reg and section_tag == _GATE_TAG_MANUAL):
+                elif has_manual or section_tag == _GATE_TAG_MANUAL:
                     manual_session.append(item)
-                elif has_reg or section_tag == "registered":
-                    registered_ref.append(item)
                 else:
                     unlabeled.append(item)
 
@@ -418,7 +465,9 @@ def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
             "role_builtin_pending": len(role_builtin_pending),
             "manual_session": len(manual_session),
             "registered_ref": len(registered_ref),
+            "invalid_registered_ref": len(invalid_registered_ref),
         },
+        "invalid_registered_ref": invalid_registered_ref,
         "unlabeled": unlabeled,
         "role_builtin_pending": role_builtin_pending,
         "manual_session": manual_session,
@@ -448,6 +497,19 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
     }
 
 
+def _empty_core_sources(report: dict[str, Any]) -> list[str]:
+    # 此脚本只审计配套 adam vault：五类接线来源均有现存内容。
+    # 任一类为零意味着快照缺失或被清空，不能把“无冲突”解释为接线合格。
+    counts = {
+        "角色基因": report["roles_count"],
+        "工作流模板": len(report["workflows"]),
+        "规则": report["rules"]["summary"]["total"],
+        "角色技能": report["skills"]["summary"]["total"],
+        "产物注册表": report["artifacts"]["summary"]["total"],
+    }
+    return [name for name, count in counts.items() if count == 0]
+
+
 def render_text_report(report: dict[str, Any]) -> str:
     lines: list[str] = []
     lines.append("=" * 68)
@@ -456,7 +518,11 @@ def render_text_report(report: dict[str, Any]) -> str:
     lines.append(f"生成时间          : {report['generated_at']}")
     lines.append(f"VAULT_ROOT        : {report['vault_root']}")
     lines.append(f"artifact_check    : {report['artifact_check_mode']}")
+    if report["artifact_check_mode"] != "fail":
+        lines.append("  ❌ 产物检查当前无法阻断失败；--strict 不放行")
     lines.append(f"已加载角色数      : {report['roles_count']}")
+    if missing := _empty_core_sources(report):
+        lines.append(f"  ❌ 核心接线来源为空：{', '.join(missing)}")
 
     lines.append("\n[1] 工作流模板与实际生效门禁")
     for wf in report["workflows"]:
@@ -473,6 +539,10 @@ def render_text_report(report: dict[str, Any]) -> str:
     lines.append(
         f"\n[2] 规则接线面（总计 {rs['total']}：已完整挂载 {rs['wired']} / 部分挂载 {rs['partially_wired']} / 未挂载 {rs['unwired']}）"
     )
+    if rs["unresolved_refs"]:
+        lines.append("  ❌ rule_refs 文件或章节无法按运行时口径展开：")
+        for issue in rs["unresolved_refs"]:
+            lines.append(f"      - {issue['role']} {issue['ref']}：{issue['reason']}")
     if rs["applies_to_gaps"]:
         lines.append("  ⚠️ applies_to 声明了角色但对应角色基因未挂 rule_refs：")
         for gap in rs["applies_to_gaps"]:
@@ -498,6 +568,8 @@ def render_text_report(report: dict[str, Any]) -> str:
         f"\n[4] 产物注册表与 Lint（注册 {art['total']} 条，声明 lint {art['with_lint']} 条"
         f"（blocking {art.get('blocking_lints', 0)} 条），引擎已注册 _LINTS={art['registered_engine_lints']}）"
     )
+    if art.get("error"):
+        lines.append(f"  ❌ 产物注册表加载失败：{art['error']}")
     if report["artifacts"].get("blocking_lint_entries"):
         for item in report["artifacts"]["blocking_lint_entries"]:
             lines.append(f"      - [blocking] {item['domain']}/{item['artifact']} → lint={item['lint']}")
@@ -512,6 +584,10 @@ def render_text_report(report: dict[str, Any]) -> str:
         f"\n[5] 工作流正文门禁标签分类（裸写违规={dgs['unlabeled']} / 角色内置待收口={dgs['role_builtin_pending']} "
         f"/ 人工会话={dgs['manual_session']} / 已登记引用={dgs['registered_ref']}）"
     )
+    if dg["invalid_registered_ref"]:
+        lines.append("  ❌ 正文声称已登记，但没有可核对的机器门禁引用：")
+        for item in dg["invalid_registered_ref"]:
+            lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
     if dg["unlabeled"]:
         lines.append("  ❌ 正文裸写门禁措辞（缺归属标签，--strict 拦截）：")
         for item in dg["unlabeled"]:
@@ -550,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--strict", action="store_true",
-        help="存在技能禁用策略冲突、applies_to 规则缺挂、未注册产物 lint 或工作流正文裸写门禁时返回非零退出码",
+        help="接线声明与实际加载不符、门禁未登记或产物检查无法阻断时返回非零退出码",
     )
     args = parser.parse_args(argv)
 
@@ -569,7 +645,14 @@ def main(argv: list[str] | None = None) -> int:
         has_rule_gap = bool(report["rules"]["summary"]["applies_to_gaps"])
         has_unreg_lint = report["artifacts"]["summary"]["unregistered_lints"] > 0
         has_unlabeled_gate = report["doc_gates"]["summary"]["unlabeled"] > 0
-        if has_conflict or has_rule_gap or has_unreg_lint or has_unlabeled_gate:
+        has_bad_ref = bool(report["rules"]["summary"]["unresolved_refs"])
+        has_bad_gate_ref = report["doc_gates"]["summary"]["invalid_registered_ref"] > 0
+        has_registry_error = bool(report["artifacts"]["summary"].get("error"))
+        inactive_artifact_gate = report["artifact_check_mode"] != "fail"
+        missing_core_source = bool(_empty_core_sources(report))
+        if (has_conflict or has_rule_gap or has_unreg_lint or has_unlabeled_gate
+                or has_bad_ref or has_bad_gate_ref or has_registry_error
+                or inactive_artifact_gate or missing_core_source):
             return 1
     return 0
 

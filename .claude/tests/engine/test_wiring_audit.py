@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from engine import artifact_check, artifact_registry, config, role_loader, wiring_audit, workflow
+from engine import artifact_check, artifact_registry, config, role_loader, wikilink, wiring_audit, workflow
 
 
 def _write(p: Path, text: str) -> None:
@@ -33,9 +33,12 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(workflow, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr(artifact_registry, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr(artifact_check, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(wikilink, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr("engine.obsidian_io.VAULT_ROOT", tmp_path)
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
     role_loader.invalidate_cache()
     artifact_registry.invalidate_cache()
+    wikilink.invalidate_cache()
 
     # 产物注册表
     _write(
@@ -65,7 +68,7 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # 规则：规则A 声明适用于 架构师 + 后端工程师（后端缺挂）；规则B 无引用孤岛
     _write(
         tmp_path / "00-系统" / "规则" / "se" / "规则A.md",
-        "---\ntype: rule\napplies_to: [架构师, 后端工程师]\n---\n# 规则A\n",
+        "---\ntype: rule\napplies_to: [架构师, 后端工程师]\n---\n# 规则A\n\n## 核心\n内容\n",
     )
     _write(
         tmp_path / "00-系统" / "规则" / "se" / "规则B.md",
@@ -108,6 +111,7 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     yield tmp_path
     role_loader.invalidate_cache()
     artifact_registry.invalidate_cache()
+    wikilink.invalidate_cache()
 
 
 def test_build_wiring_report_detects_all_gaps(mini_vault: Path):
@@ -195,3 +199,80 @@ def test_strict_mode_blocks_on_rule_gap_alone(mini_vault: Path):
         "---\n# 测试链\n\n[人工/会话门禁] 拆完必须跑双向审计。\n",
     )
     assert wiring_audit.main(["--format", "json", "--strict"]) == 0
+
+
+def test_strict_rejects_unresolved_rule_section(mini_vault: Path):
+    role = mini_vault / "00-系统" / "角色基因" / "se" / "角色-架构师.md"
+    role.write_text(role.read_text(encoding="utf-8").replace("规则A#核心", "规则A#不存在"), encoding="utf-8")
+    role_loader.invalidate_cache()
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["rules"]["summary"]["unresolved_refs"]
+
+
+def test_strict_rejects_disabled_artifact_check(mini_vault: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "off")
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["artifact_check_mode"] == "off"
+    assert report["workflows"][0]["steps"][0]["artifact_check"].startswith("disabled")
+
+
+def test_registered_doc_gate_requires_a_real_lint(mini_vault: Path):
+    note = mini_vault / "00-系统" / "工作流模板" / "工作流-测试链.md"
+    note.write_text(
+        note.read_text(encoding="utf-8") + "\n[产物注册表门禁] lint: ghost_lint，判本步失败。\n",
+        encoding="utf-8",
+    )
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["doc_gates"]["summary"]["invalid_registered_ref"] == 1
+
+
+def test_mixed_manual_and_machine_gate_tags_are_rejected(mini_vault: Path):
+    note = mini_vault / "00-系统" / "工作流模板" / "工作流-测试链.md"
+    note.write_text(
+        note.read_text(encoding="utf-8")
+        + "\n[人工/会话门禁] [产物注册表门禁] lint: ghost_lint，必须校验。\n",
+        encoding="utf-8",
+    )
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["doc_gates"]["summary"]["invalid_registered_ref"] == 1
+
+
+def test_registered_heading_does_not_authorize_extra_gate(mini_vault: Path):
+    registry = mini_vault / "00-系统" / "产物注册表" / "se" / "PRD.md"
+    registry.write_text(
+        registry.read_text(encoding="utf-8").replace(
+            "lint: missing_lint\n", "lint: music_final_suno_prompt\nlint_blocking: true\n"
+        ), encoding="utf-8",
+    )
+    artifact_registry.invalidate_cache()
+    note = mini_vault / "00-系统" / "工作流模板" / "工作流-测试链.md"
+    note.write_text(
+        note.read_text(encoding="utf-8").replace(
+            "拆完必须跑双向审计。",
+            "## [产物注册表门禁] lint: music_final_suno_prompt\n必须跑未登记的额外硬校验。",
+        ), encoding="utf-8",
+    )
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["doc_gates"]["summary"]["registered_ref"] == 1
+    assert report["doc_gates"]["summary"]["unlabeled"] == 1
+
+
+def test_strict_rejects_empty_vault(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+    monkeypatch.setattr(config, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(role_loader, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(role_loader, "role_genes_dir", lambda: tmp_path / "00-系统" / "角色基因")
+    monkeypatch.setattr(workflow, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(artifact_registry, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(artifact_check, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(wikilink, "VAULT_ROOT", tmp_path)
+    monkeypatch.setattr("engine.obsidian_io.VAULT_ROOT", tmp_path)
+    role_loader.invalidate_cache()
+    artifact_registry.invalidate_cache()
+    wikilink.invalidate_cache()
+    try:
+        assert wiring_audit.main(["--strict", "--format", "json"]) == 1
+    finally:
+        role_loader.invalidate_cache()
+        artifact_registry.invalidate_cache()
+        wikilink.invalidate_cache()
