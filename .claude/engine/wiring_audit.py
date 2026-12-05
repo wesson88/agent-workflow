@@ -74,9 +74,9 @@ def _normalize_list(value: Any) -> list[str]:
     return [s] if s else []
 
 
-def _audit_workflows(roles_by_alias: dict[str, role_loader.Role]) -> list[dict[str, Any]]:
+def _audit_workflows(roles_by_alias: dict[str, role_loader.Role], loaded_workflows: list[workflow.WorkflowTemplate]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
-    for wf in workflow.list_workflows():
+    for wf in loaded_workflows:
         steps_out: list[dict[str, Any]] = []
         skipped_artifact_steps: list[str] = []
         for idx, step in enumerate(wf.steps, 1):
@@ -212,7 +212,7 @@ def _audit_rules(
                 continue
             try:
                 fm, _ = split_frontmatter(note.read_text(encoding="utf-8"))
-            except OSError:
+            except (OSError, ValueError):
                 continue
             rel = note.relative_to(vault_root).as_posix()
             stem = note.stem
@@ -305,9 +305,9 @@ def _audit_skills(vault_root: Path) -> dict[str, Any]:
                 continue
             try:
                 raw = note.read_text(encoding="utf-8")
-            except OSError:
+                fm, body = split_frontmatter(raw)
+            except (OSError, ValueError):
                 continue
-            fm, body = split_frontmatter(raw)
             fm = fm if isinstance(fm, dict) else {}
             rel = note.relative_to(vault_root).as_posix()
 
@@ -342,14 +342,15 @@ def _audit_skills(vault_root: Path) -> dict[str, Any]:
             "policy_conflicts": len(policy_conflicts),
         },
         "policy_conflicts": policy_conflicts,
+        "loaded_paths": sorted(always_list + auto_list + manual_list),
     }
 
 
-def _audit_artifacts() -> dict[str, Any]:
+def _audit_artifacts(roles: list[role_loader.Role]) -> dict[str, Any]:
     registered_lints = sorted(artifact_check._LINTS.keys())
     try:
         registry = artifact_registry.load_registry()
-    except artifact_registry.ArtifactRegistryError as e:
+    except (artifact_registry.ArtifactRegistryError, ValueError, OSError) as e:
         return {
             "summary": {
                 "total": 0,
@@ -357,10 +358,20 @@ def _audit_artifacts() -> dict[str, Any]:
                 "unregistered_lints": 0,
                 "registered_engine_lints": registered_lints,
                 "error": str(e),
+                "unregistered_role_refs": 0,
             },
             "unregistered_lint_entries": [],
+            "loaded_paths": [],
+            "unregistered_role_refs": [],
         }
 
+    unregistered_role_refs = [
+        {"role": role.name, "phase": phase, "artifact": aid}
+        for role in roles
+        for phase, ids in (("produce", role.produces), ("consume", role.consumes))
+        for aid in ids
+        if aid not in registry
+    ]
     with_lint = [spec for spec in registry.values() if spec.lint]
     blocking_lints = [
         {"artifact": spec.artifact, "domain": spec.domain, "lint": spec.lint}
@@ -379,9 +390,12 @@ def _audit_artifacts() -> dict[str, Any]:
             "blocking_lints": len(blocking_lints),
             "unregistered_lints": len(unregistered),
             "registered_engine_lints": registered_lints,
+            "unregistered_role_refs": len(unregistered_role_refs),
         },
         "blocking_lint_entries": blocking_lints,
         "unregistered_lint_entries": unregistered,
+        "unregistered_role_refs": unregistered_role_refs,
+        "loaded_paths": sorted(spec.note_path.relative_to(artifact_registry.VAULT_ROOT).as_posix() for spec in registry.values()),
     }
 
 
@@ -400,16 +414,16 @@ def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
     invalid_registered_ref: list[dict[str, Any]] = []
     try:
         registry = artifact_registry.load_registry()
-    except artifact_registry.ArtifactRegistryError:
+    except (artifact_registry.ArtifactRegistryError, ValueError, OSError):
         registry = {}
 
     if wf_dir.is_dir():
         for note in sorted(wf_dir.glob("工作流-*.md")):
             try:
                 raw = note.read_text(encoding="utf-8")
-            except OSError:
+                _, body = split_frontmatter(raw)
+            except (OSError, ValueError):
                 continue
-            _, body = split_frontmatter(raw)
             rel = note.relative_to(vault_root).as_posix()
             in_fence = False
             section_tag: str | None = None
@@ -475,25 +489,74 @@ def _audit_doc_gates(vault_root: Path) -> dict[str, Any]:
     }
 
 
+def _audit_source_coverage(
+    root: Path,
+    roles: list[role_loader.Role],
+    loaded_workflows: list[workflow.WorkflowTemplate],
+    rules: dict[str, Any],
+    skills: dict[str, Any],
+    artifacts: dict[str, Any],
+) -> dict[str, Any]:
+    role_dir = root / "00-系统" / "角色基因"
+    workflow_dir = root / "00-系统" / "工作流模板"
+    rule_dir = root / "00-系统" / "规则"
+    skill_dir = root.joinpath(*_SKILL_SUBDIR)
+    artifact_dir = root / "00-系统" / "产物注册表"
+
+    def rel(paths: Any) -> set[str]:
+        return {path.relative_to(root).as_posix() for path in paths}
+
+    candidates = {
+        "roles": rel(role_dir.rglob("角色-*.md")),
+        "workflows": rel(workflow_dir.glob("工作流-*.md")),
+        "rules": rel(path for path in rule_dir.rglob("*.md")
+                     if not path.name.startswith((".", "_"))),
+        "skills": rel(path for path in skill_dir.rglob("*.md")
+                      if not path.name.startswith((".", "_", "F-"))),
+        "artifacts": rel(path for path in artifact_dir.rglob("*.md")
+                         if not path.stem.startswith("_")),
+    }
+    loaded = {
+        "roles": rel(role.note_path for role in roles),
+        "workflows": rel(item.note_path for item in loaded_workflows),
+        "rules": {item["path"] for item in rules["items"]},
+        "skills": set(skills["loaded_paths"]),
+        "artifacts": set(artifacts["loaded_paths"]),
+    }
+    skipped = sorted(set().union(*(candidates[kind] - loaded[kind] for kind in candidates)))
+    return {
+        "candidates": {kind: len(paths) for kind, paths in candidates.items()},
+        "loaded": {kind: len(paths) for kind, paths in loaded.items()},
+        "skipped": skipped,
+    }
+
+
 def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
-    """构建当前 vault + 引擎的真实接线报告（纯只读，不调 LLM）。"""
+    """Build a read-only wiring report from the vault and engine loaders."""
     root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
     roles = role_loader.list_roles()
+    loaded_workflows = workflow.list_workflows()
     roles_by_alias: dict[str, role_loader.Role] = {}
-    for r in roles:
-        for alias in r.all_names:
-            roles_by_alias[alias] = r
+    for role in roles:
+        for alias in role.all_names:
+            roles_by_alias[alias] = role
 
+    rules = _audit_rules(roles, roles_by_alias, root)
+    skills = _audit_skills(root)
+    artifacts = _audit_artifacts(roles)
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "vault_root": str(root),
         "artifact_check_mode": artifact_check.check_mode(),
         "roles_count": len(roles),
-        "workflows": _audit_workflows(roles_by_alias),
-        "rules": _audit_rules(roles, roles_by_alias, root),
-        "skills": _audit_skills(root),
-        "artifacts": _audit_artifacts(),
+        "workflows": _audit_workflows(roles_by_alias, loaded_workflows),
+        "rules": rules,
+        "skills": skills,
+        "artifacts": artifacts,
         "doc_gates": _audit_doc_gates(root),
+        "source_coverage": _audit_source_coverage(
+            root, roles, loaded_workflows, rules, skills, artifacts,
+        ),
     }
 
 
@@ -521,6 +584,10 @@ def render_text_report(report: dict[str, Any]) -> str:
     if report["artifact_check_mode"] != "fail":
         lines.append("  ❌ 产物检查当前无法阻断失败；--strict 不放行")
     lines.append(f"已加载角色数      : {report['roles_count']}")
+    if report["source_coverage"]["skipped"]:
+        lines.append("  ? Skipped wiring source files:")
+        for path in report["source_coverage"]["skipped"]:
+            lines.append(f"      - {path}")
     if missing := _empty_core_sources(report):
         lines.append(f"  ❌ 核心接线来源为空：{', '.join(missing)}")
 
@@ -570,6 +637,10 @@ def render_text_report(report: dict[str, Any]) -> str:
     )
     if art.get("error"):
         lines.append(f"  ❌ 产物注册表加载失败：{art['error']}")
+    if report["artifacts"]["unregistered_role_refs"]:
+        lines.append("  ? Role artifact IDs missing from registry:")
+        for item in report["artifacts"]["unregistered_role_refs"]:
+            lines.append(f"      - {item['role']}.{item['phase']}: {item['artifact']}")
     if report["artifacts"].get("blocking_lint_entries"):
         for item in report["artifacts"]["blocking_lint_entries"]:
             lines.append(f"      - [blocking] {item['domain']}/{item['artifact']} → lint={item['lint']}")
@@ -644,15 +715,17 @@ def main(argv: list[str] | None = None) -> int:
         has_conflict = report["skills"]["summary"]["policy_conflicts"] > 0
         has_rule_gap = bool(report["rules"]["summary"]["applies_to_gaps"])
         has_unreg_lint = report["artifacts"]["summary"]["unregistered_lints"] > 0
+        has_unreg_role_artifact = report["artifacts"]["summary"]["unregistered_role_refs"] > 0
         has_unlabeled_gate = report["doc_gates"]["summary"]["unlabeled"] > 0
         has_bad_ref = bool(report["rules"]["summary"]["unresolved_refs"])
         has_bad_gate_ref = report["doc_gates"]["summary"]["invalid_registered_ref"] > 0
         has_registry_error = bool(report["artifacts"]["summary"].get("error"))
         inactive_artifact_gate = report["artifact_check_mode"] != "fail"
         missing_core_source = bool(_empty_core_sources(report))
-        if (has_conflict or has_rule_gap or has_unreg_lint or has_unlabeled_gate
+        skipped_source = bool(report["source_coverage"]["skipped"])
+        if (has_conflict or has_rule_gap or has_unreg_lint or has_unreg_role_artifact or has_unlabeled_gate
                 or has_bad_ref or has_bad_gate_ref or has_registry_error
-                or inactive_artifact_gate or missing_core_source):
+                or inactive_artifact_gate or missing_core_source or skipped_source):
             return 1
     return 0
 

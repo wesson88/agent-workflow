@@ -53,5 +53,6 @@
 ## Git 工作流
 
 - 本仓为单人引擎仓，只保留 `main`；按用户决定直接提交并推送到 `main`，不为每次改动新建功能分支或 PR。提交前运行相关测试。vault 仓另走 `agent` 分支和人工 PR。
+- 跨客户端消费 vault 的 `agent` 远端提交前，须运行 `python scripts/verify_agent_audit.py --repo <owner>/<vault-repo> --sha <拟消费SHA>`；非零退出则隔离该 SHA。必须验证实际消费的确切 SHA，本地未提交改动另行核查。可信审计工作流合入 vault 默认分支且首轮远端状态经验证前，缺状态即维持隔离。
 - 提交说明沿用近期风格：中文 `type(scope): 具体改动——结果`；正文写现象/根因、改法与测试结果。不要附加未实际参与者的 Co-Authored-By。
 - `.claude/settings.json` 是 Claude Code 专属历史配置，Codex 不读取；保留供迁移核对。

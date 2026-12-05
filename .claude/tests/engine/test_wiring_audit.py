@@ -276,3 +276,67 @@ def test_strict_rejects_empty_vault(tmp_path: Path, monkeypatch):
         role_loader.invalidate_cache()
         artifact_registry.invalidate_cache()
         wikilink.invalidate_cache()
+
+
+def _clean_mini_vault(mini_vault: Path):
+    skill = next(mini_vault.rglob("B03-*.md"))
+    skill.unlink()
+    registry = next(mini_vault.rglob("PRD.md"))
+    registry.write_text(
+        registry.read_text(encoding="utf-8").replace("lint: missing_lint\n", ""),
+        encoding="utf-8",
+    )
+    artifact_registry.invalidate_cache()
+    role = next(mini_vault.rglob("角色-后端工程师.md"))
+    role.write_text(
+        role.read_text(encoding="utf-8").replace(
+            "rule_refs: []", 'rule_refs:\n  - "[[规则A#核心]]"'
+        ), encoding="utf-8",
+    )
+    role_loader.invalidate_cache()
+    note = next(mini_vault.rglob("工作流-测试链.md"))
+    note.write_text(
+        note.read_text(encoding="utf-8").replace(
+            "拆完必须跑",
+            "[人工/会话门禁] 拆完必须跑",
+        ), encoding="utf-8",
+    )
+    return role, note, registry
+
+
+@pytest.mark.parametrize("kind", ["role", "workflow", "rule", "skill", "artifact"])
+def test_strict_rejects_partially_skipped_sources(mini_vault: Path, kind: str):
+    role, note, registry = _clean_mini_vault(mini_vault)
+    assert wiring_audit.main(["--strict", "--format", "json"]) == 0
+
+    if kind == "role":
+        bad = role.parent / "角色-Broken.md"
+    elif kind == "workflow":
+        bad = note.parent / "工作流-Broken.md"
+    elif kind == "rule":
+        bad = next(mini_vault.rglob("规则A.md")).parent / "规则Broken.md"
+    elif kind == "skill":
+        bad = next(mini_vault.rglob("B01-*.md")).parent / "B04-Broken.md"
+    else:
+        bad = registry.parent / "Broken.md"
+    bad.write_text("---\nname: [\n---\n", encoding="utf-8")
+    role_loader.invalidate_cache()
+    workflow.invalidate_cache()
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert any(str(bad.relative_to(mini_vault)).replace("\\", "/") == path
+               for path in report["source_coverage"]["skipped"])
+    assert wiring_audit.main(["--strict", "--format", "json"]) == 1
+
+
+def test_strict_rejects_unregistered_role_artifact(mini_vault: Path):
+    _clean_mini_vault(mini_vault)
+    assert wiring_audit.main(["--strict", "--format", "json"]) == 0
+    role = next(mini_vault.rglob("角色-架构师.md"))
+    role.write_text(
+        role.read_text(encoding="utf-8").replace("[[PRD]]", "[[ghost]]"),
+        encoding="utf-8",
+    )
+    role_loader.invalidate_cache()
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["artifacts"]["summary"]["unregistered_role_refs"] == 1
+    assert wiring_audit.main(["--strict", "--format", "json"]) == 1

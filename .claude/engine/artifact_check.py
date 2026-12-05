@@ -11,13 +11,7 @@ engine/artifact_check.py — 产物注册表 v0.3 校验模式（运行时消费
          permanent_failed（不起 subprocess）；产出端 required 缺口 →
          RoleResult 降为 failed
 
-缺口分级（v0.4）——**只有 required artifact 的实例缺失是 blocking**，其余
-一律 advisory（stderr + 遥测、fail 模式也不拦）：
-- optional 声明（角色 frontmatter `"[[X]]?"` 后缀）的实例缺失——阶段性产出
-  （音乐总监步骤 1 不产 final-Suno-prompt）/ 可选消费
-- artifact_id 未注册（声明 bug，影子校验层已另有 warn）
-- 注册表缺失/加载失败（infra 异常永不拦主链）
-- lint 问题（side channel）
+缺口分级（本轮收紧）：必需产物实例缺失、必需 ID 未登记、注册表无法加载，以及 fail 档校验器异常均阻断；可选产物缺失或未登记仍仅告警。非 blocking lint 仅告警，声明 lint_blocking 的 lint 问题阻断。
 
 不检查的调用（封闭规则，非角色特例）：
 - discussion 节点参与者（批判者/用户体验者）不走 invoke_role，天然不触发
@@ -36,9 +30,7 @@ engine/artifact_check.py — 产物注册表 v0.3 校验模式（运行时消费
 - 消费端：`{role}` → 消费者角色中文名（作曲 读 给作曲.md）；`{n}` → glob `*`
 - 产出端：`{role}` / `{n}` → glob `*`（扇出/任务卡产出至少一个实例即算命中）
 
-lint 分发：条目 frontmatter `lint: <名>` → `_LINTS` 查函数执行（file 内容 →
-问题列表）。未知名 → advisory；lint 抛异常 → advisory 不拦。当前无内置 lint，
-函数按需在 `_LINTS` 注册。
+lint 分发：条目 frontmatter `lint: <名>` → `_LINTS` 查函数执行；未知名称与执行异常按该条目的 `lint_blocking` 声明分流。当前内置 lint 见 `_LINTS`。
 """
 
 from __future__ import annotations
@@ -134,9 +126,8 @@ def _gaps(
 ) -> tuple[list[str], list[str]]:
     """对一组 artifact_id 做存在性 + lint 检查。
 
-    返回 (blocking, advisory)：仅 **required 实例缺失**进 blocking；
-    optional 缺失 / 未注册 id / 注册表不可用 / lint 问题一律 advisory
-    （不抛异常，fail 模式也不拦——见模块 docstring 缺口分级）。
+    Required missing instances, unknown IDs, and unusable registries are blocking.
+    Optional gaps and nonblocking lint failures remain advisory.
     """
     from .artifact_registry import ArtifactRegistryError, load_registry, load_config
 
@@ -146,16 +137,23 @@ def _gaps(
         registry = load_registry()
         proj_roots = load_config() if registry else {}
     except ArtifactRegistryError as e:
-        return [], [f"{role_name}: 注册表加载失败，{phase} 检查跳过（{e}）"]
+        issue = f"{role_name}: 注册表加载失败，{phase} 检查无法执行（{e}）"
+        if any(aid not in optional for aid in artifact_ids):
+            return [issue], []
+        return [], [issue]
     if not registry:
-        return [], [f"{role_name}: 注册表为空/缺失，{phase} 检查跳过"]
+        issue = f"{role_name}: 注册表为空/缺失，{phase} 检查无法执行"
+        if any(aid not in optional for aid in artifact_ids):
+            return [issue], []
+        return [], [issue]
 
     blocking: list[str] = []
     advisory: list[str] = []
     for aid in artifact_ids:
         spec = registry.get(aid)
         if spec is None:
-            advisory.append(f"{role_name}.{phase}: [[{aid}]] 未注册")
+            issue = f"{role_name}.{phase}: [[{aid}]] 未注册"
+            (advisory if aid in optional else blocking).append(issue)
             continue
         rendered = spec.resolve(proj_roots, project)
         if phase == "consume":
@@ -299,7 +297,7 @@ def run_check(
 
     advisory 缺口在这里打 stderr + 遥测后即消化，不返回给调用方
     （fail 模式也不拦）；调用方只按 mode + blocking 决定拦不拦。
-    角色解析失败等自身异常静默跳过（该失败由 invoke_role 主链自己报）。
+    RoleNotFound 留给角色调用主链报错；其他校验异常在 fail 档转为阻断缺口，在 warn 档告警后继续。
     """
     mode = check_mode()
     if mode == "off":
@@ -343,8 +341,9 @@ def run_check(
     except RoleNotFound:
         return mode, []
     except Exception as e:
-        print(f"⚠️ [产物校验:{phase}:{mode}] 校验异常已跳过：{e}", file=sys.stderr)
-        return mode, []
+        issue = f"{role_name}.{phase}: artifact checker exception: {e}"
+        blocking = [issue] if mode == "fail" else []
+        advisory = [] if mode == "fail" else [issue]
     if blocking or advisory:
         for msg in blocking:
             print(f"⚠️ [产物校验:{phase}:{mode}] {msg}", file=sys.stderr)

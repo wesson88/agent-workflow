@@ -3,14 +3,13 @@ test_artifact_check.py — 产物注册表 v0.3 校验模式 + v0.4 fail 全量�
 
 覆盖：
 - check_mode：默认 fail（v0.4）/ off / warn / 非法值降级默认
-- _gaps 消费端：命中 / 缺失(blocking) / {role} 绑定消费者 / {n} glob /
-  未注册(advisory) / 注册表缺失(advisory)
+- _gaps 消费端：命中 / 必需缺失、未登记 ID 或注册表不可用时阻断 / 可选声明仅告警 / {role} 与 {n} 绑定
 - _gaps 产出端：通配 glob 命中 / lint 分发(advisory)
 - optional 声明（`?` 后缀）：缺失降 advisory 不拦；_parse_artifact_decl 解析
 - run_check：off 短路 / 角色无声明 no-op / audit 事件含 blocking+advisory
 - invoke_role 接线：fail 模式消费缺口 → permanent_failed rc=-3 不起 subprocess；
   warn 模式照常；fail 模式产出缺口 → success 降 failed；
-  contract_overrides 非空 → 检查整体跳过
+  contract_overrides 非空时按覆盖侧契约展开校验，未覆盖侧继续静态检查
 """
 
 from __future__ import annotations
@@ -101,19 +100,30 @@ class TestConsumeGaps:
         assert _gaps("后端工程师", ("给后端任务卡",), "demo",
                      phase="consume") == ([], [])
 
-    def test_unregistered_id_is_advisory(self, check_vault):
+    def test_unregistered_required_id_is_blocking(self, check_vault):
         _write(check_vault / "00-系统" / "产物注册表" / "se" / "PRD.md", _entry())
         blocking, advisory = _gaps("架构师", ("不存在",), "demo", phase="consume")
-        assert blocking == []
-        assert len(advisory) == 1 and "未注册" in advisory[0]
+        assert len(blocking) == 1
+        assert advisory == []
+        assert "未注册" in blocking[0]
 
-    def test_registry_absent_is_advisory(self, tmp_path, monkeypatch):
+    def test_unregistered_optional_id_stays_advisory(self, check_vault):
+        _write(check_vault / "00-系统" / "产物注册表" / "se" / "PRD.md", _entry())
+        blocking, advisory = _gaps(
+            "checker", ("ghost",), "demo", phase="consume",
+            optional=frozenset({"ghost"}),
+        )
+        assert blocking == []
+        assert len(advisory) == 1 and "ghost" in advisory[0]
+
+    def test_registry_absent_with_required_id_is_blocking(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ar, "VAULT_ROOT", tmp_path)
         monkeypatch.setattr(ac, "VAULT_ROOT", tmp_path)
         ar.invalidate_cache()
         blocking, advisory = _gaps("架构师", ("PRD",), "demo", phase="consume")
-        assert blocking == []
-        assert len(advisory) == 1 and "检查跳过" in advisory[0]
+        assert len(blocking) == 1
+        assert advisory == []
+        assert "检查无法执行" in blocking[0]
         ar.invalidate_cache()
 
 
@@ -478,3 +488,77 @@ class TestContractOverridesCheck:
             assert len(blocking) == 1 and "契约声明或参数非法" in blocking[0]
         finally:
             role_loader.invalidate_cache()
+
+
+def test_fail_mode_blocks_checker_runtime_error(check_vault, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+    role = SimpleNamespace(
+        name="checker", consumes=("PRD",), produces=(),
+        optional_consumes=frozenset(), optional_produces=frozenset(),
+    )
+    monkeypatch.setattr("engine.role_loader.load_role", lambda name: role)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("fixture checker failure")
+
+    monkeypatch.setattr(ac, "_gaps", broken)
+    events = []
+    monkeypatch.setattr("engine.audit.append_audit", events.append)
+    mode, issues = run_check("consume", "checker", "demo")
+    assert mode == "fail"
+    assert len(issues) == 1 and "fixture checker failure" in issues[0]
+    assert events and events[0]["blocking"] == issues
+
+
+def test_warn_mode_checker_runtime_error_is_advisory(check_vault, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "warn")
+    role = SimpleNamespace(
+        name="checker", consumes=("PRD",), produces=(),
+        optional_consumes=frozenset(), optional_produces=frozenset(),
+    )
+    monkeypatch.setattr("engine.role_loader.load_role", lambda name: role)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("fixture checker failure")
+
+    monkeypatch.setattr(ac, "_gaps", broken)
+    assert run_check("consume", "checker", "demo") == ("warn", [])
+
+
+def test_fail_mode_blocks_registry_load_failure(check_vault, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+    role = SimpleNamespace(
+        name="checker", consumes=("PRD",), produces=(),
+        optional_consumes=frozenset(), optional_produces=frozenset(),
+    )
+    monkeypatch.setattr("engine.role_loader.load_role", lambda name: role)
+
+    def broken_registry():
+        raise ar.ArtifactRegistryError("fixture registry failure")
+
+    monkeypatch.setattr(ar, "load_registry", broken_registry)
+    mode, issues = run_check("consume", "checker", "demo")
+    assert mode == "fail"
+    assert len(issues) == 1 and "fixture registry failure" in issues[0]
+
+
+def test_fail_mode_blocks_unregistered_required_id(check_vault, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
+    _write(check_vault / "00-系统" / "产物注册表" / "se" / "PRD.md", _entry())
+    ar.invalidate_cache()
+    role = SimpleNamespace(
+        name="checker", consumes=("ghost",), produces=(),
+        optional_consumes=frozenset(), optional_produces=frozenset(),
+    )
+    monkeypatch.setattr("engine.role_loader.load_role", lambda name: role)
+    mode, issues = run_check("consume", "checker", "demo")
+    assert mode == "fail"
+    assert len(issues) == 1 and "ghost" in issues[0]
