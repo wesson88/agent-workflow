@@ -20,13 +20,14 @@ def _responses():
     return {
         f"repos/{REPO}/git/ref/heads/agent": {"object": {"sha": VAULT_SHA}},
         f"repos/{ENGINE_REPO}/commits/main": {"sha": ENGINE_SHA},
-        f"repos/{REPO}/commits/{VAULT_SHA}/status": {"statuses": [{
+        f"repos/{REPO}/commits/{VAULT_SHA}/statuses?per_page=100&page=1": [{
             "context": "agent/wiring-audit",
             "state": "success",
             "description": f"engine={ENGINE_SHA}",
             "creator": {"login": "github-actions[bot]"},
             "target_url": f"https://github.com/{REPO}/actions/runs/123",
-        }]},
+        }],
+        f"repos/{REPO}/commits/{VAULT_SHA}/status": {"statuses": [{"context": "agent/wiring-audit", "state": "success"}]},
         f"repos/{REPO}/actions/workflows/agent-wiring-audit.yml": {"id": 456},
         f"repos/{REPO}/actions/runs/123": {
             "workflow_id": 456,
@@ -54,14 +55,14 @@ def test_accepts_current_agent_tip_with_trusted_run():
 
 def test_rejects_missing_audit_status():
     responses = _responses()
-    responses[f"repos/{REPO}/commits/{VAULT_SHA}/status"]["statuses"] = []
+    responses[f"repos/{REPO}/commits/{VAULT_SHA}/statuses?per_page=100&page=1"] = []
     ok, reason = _verify(responses)
     assert not ok and "status" in reason
 
 
 def test_rejects_stale_engine_revision():
     responses = _responses()
-    responses[f"repos/{REPO}/commits/{VAULT_SHA}/status"]["statuses"][0]["description"] = "engine=" + "c" * 40
+    responses[f"repos/{REPO}/commits/{VAULT_SHA}/statuses?per_page=100&page=1"][0]["description"] = "engine=" + "c" * 40
     ok, reason = _verify(responses)
     assert not ok and "engine" in reason
 
@@ -84,7 +85,7 @@ def test_rejects_status_claiming_new_engine_without_run_proof():
     responses = _responses()
     newer_engine = "c" * 40
     responses[f"repos/{ENGINE_REPO}/commits/main"]["sha"] = newer_engine
-    responses[f"repos/{REPO}/commits/{VAULT_SHA}/status"]["statuses"][0]["description"] = f"engine={newer_engine}"
+    responses[f"repos/{REPO}/commits/{VAULT_SHA}/statuses?per_page=100&page=1"][0]["description"] = f"engine={newer_engine}"
     ok, reason = _verify(responses)
     assert not ok and "engine" in reason
 
@@ -94,3 +95,11 @@ def test_cli_requires_exact_sha(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         audit.main(["--repo", REPO])
     assert exc.value.code == 2
+
+
+def test_rejects_newest_failure_even_if_older_status_passed():
+    responses = _responses()
+    statuses = responses[f"repos/{REPO}/commits/{VAULT_SHA}/statuses?per_page=100&page=1"]
+    statuses.insert(0, {**statuses[0], "state": "failure"})
+    ok, reason = _verify(responses)
+    assert not ok and "failure" in reason

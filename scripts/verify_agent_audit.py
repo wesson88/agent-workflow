@@ -17,7 +17,7 @@ _REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
-def _api(path: str) -> dict[str, Any]:
+def _api(path: str) -> Any:
     result = subprocess.run(
         ["gh", "api", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -32,7 +32,7 @@ def verify_agent_audit(
     *,
     sha: str,
     engine_repo: str = "wesson88/agent-workflow",
-    api: Callable[[str], dict[str, Any]] = _api,
+    api: Callable[[str], Any] = _api,
 ) -> tuple[bool, str]:
     if not _REPO_RE.fullmatch(repo) or not _REPO_RE.fullmatch(engine_repo):
         return False, "invalid repository name"
@@ -44,10 +44,20 @@ def verify_agent_audit(
     if not _SHA_RE.fullmatch(engine_sha):
         return False, "invalid engine SHA"
 
-    statuses = api(f"repos/{repo}/commits/{sha}/status").get("statuses", [])
-    match = next((item for item in statuses if item.get("context") == CONTEXT), None)
-    if match is None:
-        return False, "audit status is missing"
+    # GitHub's status-list endpoint includes creator and returns newest first.
+    # 100 is its documented maximum page size, so a busy commit needs fewer requests.
+    match = None
+    page = 1
+    while match is None:
+        statuses = api(f"repos/{repo}/commits/{sha}/statuses?per_page=100&page={page}")
+        if not isinstance(statuses, list):
+            return False, "audit status response is invalid"
+        match = next((item for item in statuses if item.get("context") == CONTEXT), None)
+        if match is not None:
+            break
+        if len(statuses) < 100:
+            return False, "audit status is missing"
+        page += 1
     if match.get("state") != "success":
         return False, f"audit status is {match.get('state')}"
     if match.get("description") != f"engine={engine_sha}":
