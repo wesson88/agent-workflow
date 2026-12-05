@@ -381,6 +381,17 @@ gemini-3.1-pro-preview:
     model: gemini-3.1-pro-preview
     vision: true            # 2026-10-16 多模态附件（engine.media）；OpenAI 兼容端点 image_url data URI
 
+# Gemini 4 Neon：2026-11-18 官方发布，API ID 与统一上下文上限见 Google 模型文档。
+gemini-4-neon:
+  mode: api_only
+  tokenizer: chars
+  context_window: 1048576
+  api:
+    kind: openai_compat
+    key_env: GEMINI_API_KEY_PAID
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    model: gemini-4-neon
+
 # Gemini 4 代首发型号（2026-10，Stable API 非 preview；低幻觉/知识工作定位）。
 # 批判者试运行接入（vault 角色基因同批切换）；输入上下文 1M、输出上限 1M，
 # SentencePiece 分词沿 Gemini 惯例走 chars // 2.5 估算。
