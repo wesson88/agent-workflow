@@ -316,16 +316,16 @@ def score_skill(
     *,
     keyword_df: Counter | None = None,
     rel_paths: list[str] | None = None,
-    whole_word: bool = False,
+    whole_word: bool = True,
 ) -> SkillMatch:
     """评估单个 skill 的触发与相关度，**不短路**（改造前首个命中即 return）。
 
     `keyword_df`：同目录 keyword → 声明该词的 skill 数。由 `discover_role_skills`
     预计算并传入；单独调用时省略 → 每个命中词按 df=1 计（不影响单 skill 判定）。
     `rel_paths`：项目代码相对路径清单，避免每个 pattern 重扫。
-    `whole_word`：纯 ASCII keyword 改按整词匹配（中文词不受影响，中文无词界）。
-    默认关 —— 全域技能 keyword 是按子串写的（`api` 要命中 `apis`），只有
-    流派闸门打开，见 `_kw_hit`。
+    `whole_word`：纯 ASCII keyword 按整词边界匹配（中文词不受影响，中文无词界）。
+    2026-12-07 起默认开 —— 避免短 ASCII 词误中无关单词子串（如 `LOC` 中 `block`、
+    `None` 中 `component`、`RED` 中 `redirect`、`spec` 中 `respect`）。
     """
     try:
         content = skill_path.read_text(encoding="utf-8")

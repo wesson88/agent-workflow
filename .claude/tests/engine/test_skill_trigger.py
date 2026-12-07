@@ -285,3 +285,28 @@ class TestAutoInvocationPolicy:
         matched, reason = match_skill(sk, "run retrospective")
         assert matched is False
         assert reason == "disabled-auto-invocation"
+
+
+class TestAsciiWholeWordDefault:
+    """2026-12-07：纯 ASCII keyword 默认整词边界匹配，避免子串误触发；中文照旧子串匹配。"""
+
+    def test_short_ascii_keyword_does_not_match_inside_longer_word(self, tmp_path: Path):
+        sk = _write(
+            tmp_path / "A06.md",
+            _skill_md(trigger={"always": False, "keywords": ["spec", "RED", "LOC", "None"]}),
+        )
+        # respect / redirect / block / component 均不应触发
+        matched, _ = match_skill(sk, "respect redirect block component")
+        assert matched is False
+
+        # 独立整词正常触发
+        matched_ok, reason = match_skill(sk, "write a spec for this module")
+        assert matched_ok is True and reason == "keyword:spec"
+
+    def test_chinese_keyword_still_matches_as_substring(self, tmp_path: Path):
+        sk = _write(
+            tmp_path / "B01.md",
+            _skill_md(trigger={"always": False, "keywords": ["慢查询排查"]}),
+        )
+        matched, reason = match_skill(sk, "请帮我做一次数据库慢查询排查方案")
+        assert matched is True and reason == "keyword:慢查询排查"
