@@ -1,0 +1,187 @@
+"""
+test_openai_compat_and_contract_sync.py — 问题 4（API 假活）与问题 3（引擎指令与 vault 契约对齐）回归测试
+
+覆盖：
+- gemini-4-neon 配置携带 reasoning_effort: low
+- _call_openai_compat 强制 max_retries=0、分段 httpx.Timeout、透传 reasoning_effort
+- 流式循环超 hard_timeout_s 触发 TimeoutError 并关闭 stream（防假活）
+- 流式无内容等待超过 heartbeat_log_s 时输出 [llm_wait] 心跳日志
+- 跨仓契约对齐：music_director 汇编提示词包含三字段结构且不含旧 No-list 冲突指令，
+  按其输出结构构造的终稿样例可通过真实 vault lyrics_audit.py 校验
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from engine import llm
+from engine.config import VAULT_ROOT
+
+
+def _chunk(content: str | None = None, usage=None):
+    choices = [SimpleNamespace(delta=SimpleNamespace(content=content))] if content is not None else []
+    return SimpleNamespace(choices=choices, usage=usage)
+
+
+class TestOpenAICompatGuards:
+    def test_gemini_4_neon_has_low_reasoning_effort(self):
+        prov = llm.get_provider("gemini-4-neon")
+        assert prov["api"]["reasoning_effort"] == "low"
+
+    def test_max_retries_zero_segmented_timeout_and_reasoning_effort(self, monkeypatch):
+        captured: dict = {}
+
+        class FakeStream:
+            def __init__(self):
+                self.closed = False
+
+            def __iter__(self):
+                yield _chunk("hello ")
+                yield _chunk("world")
+                yield _chunk(None, usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+
+            def close(self):
+                self.closed = True
+
+        fake_stream = FakeStream()
+
+        class FakeOpenAI:
+            def __init__(self, **kw):
+                captured["client_kw"] = kw
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(create=self._create)
+                )
+
+            def _create(self, **kw):
+                captured["create_kw"] = kw
+                return fake_stream
+
+        import openai
+        monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+        monkeypatch.setattr(llm, "_append_token_audit", lambda *a, **kw: None)
+
+        out = llm._call_openai_compat(
+            {
+                "key_env": "TEST_KEY",
+                "base_url": "https://example.invalid/v1",
+                "model": "gemini-4-neon",
+                "reasoning_effort": "low",
+                "connect_timeout_s": 15,
+                "read_timeout_s": 45,
+            },
+            "sys", "usr", 256, print_stream=False, role_name="作词", model_name="gemini-4-neon",
+        )
+        assert out == "hello world"
+        assert fake_stream.closed is True
+        assert captured["client_kw"]["max_retries"] == 0
+        t = captured["client_kw"]["timeout"]
+        assert isinstance(t, httpx.Timeout)
+        assert t.connect == 15.0 and t.read == 45.0
+        assert captured["create_kw"]["reasoning_effort"] == "low"
+
+    def test_stream_hard_timeout_aborts_and_closes_stream(self, monkeypatch):
+        closed_count = 0
+
+        class SlowStream:
+            def __iter__(self):
+                yield _chunk("")
+                yield _chunk("")
+
+            def close(self):
+                nonlocal closed_count
+                closed_count += 1
+
+        class FakeOpenAI:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(create=lambda **ckw: SlowStream())
+                )
+
+        import openai
+        monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+        monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+
+        # 每次调用 monotonic 递增 100s，立即触发 hard_timeout_s=50
+        clock = iter([0.0, 100.0] * 10)
+        monkeypatch.setattr(llm.time, "monotonic", lambda: next(clock))
+
+        with pytest.raises(TimeoutError, match="超硬上限"):
+            llm._call_openai_compat(
+                {
+                    "key_env": "TEST_KEY",
+                    "model": "gemini-4-neon",
+                    "hard_timeout_s": 50.0,
+                },
+                "sys", "usr", 256, print_stream=False, role_name="混音师",
+            )
+        assert closed_count == 4  # 外层 4 次尝试每次都正确关闭流
+
+    def test_stream_wait_emits_heartbeat_log(self, monkeypatch, capsys):
+        class HeartbeatStream:
+            def __iter__(self):
+                yield _chunk("")
+                yield _chunk("ok")
+
+        class FakeOpenAI:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(create=lambda **ckw: HeartbeatStream())
+                )
+
+        import openai
+        monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+        monkeypatch.setattr(llm, "_append_token_audit", lambda *a, **kw: None)
+
+        # t0=0, 第一个空 chunk 时 now=35 (> heartbeat 30), 第二个 chunk now=36, 结束 elapsed now=37
+        clock = iter([0.0, 35.0, 36.0, 37.0])
+        monkeypatch.setattr(llm.time, "monotonic", lambda: next(clock))
+
+        out = llm._call_openai_compat(
+            {
+                "key_env": "TEST_KEY",
+                "model": "gemini-4-neon",
+                "heartbeat_log_s": 30.0,
+                "hard_timeout_s": 600.0,
+            },
+            "sys", "usr", 256, print_stream=False, role_name="混音师",
+        )
+        assert out == "ok"
+        assert "[llm_wait]" in capsys.readouterr().err
+
+
+class TestMusicDirectorContractAlignment:
+    def test_aggregation_prompt_matches_three_field_contract(self):
+        src = (
+            Path(__file__).resolve().parents[2] / "skills" / "music_director" / "main.py"
+        ).read_text(encoding="utf-8")
+        assert "Vocal + No-list 不可删" not in src
+        assert "### Exclude Styles" in src
+
+    def test_three_field_sample_passes_real_vault_lyrics_audit(self, tmp_path: Path):
+        script = VAULT_ROOT / "00-系统" / "可执行技能" / "lyrics-audit" / "scripts" / "lyrics_audit.py"
+        if not script.is_file():
+            pytest.skip("vault lyrics_audit.py 不存在")
+        spec = importlib.util.spec_from_file_location("vault_lyrics_audit_test", script)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        sample = tmp_path / "final-Suno-prompt.md"
+        sample.write_text(
+            "# final-Suno-prompt\n\n"
+            "## 1. 使用指引\n- 模型：v6\n\n"
+            "## 2. Style\n```\nWarm indie folk ballad, acoustic guitar, intimate male vocal, 84 BPM\n```\n\n"
+            "### Exclude Styles\n```\nhard rock, metal, screeching synth\n```\n\n"
+            "## 3. Lyrics\n```\n[Intro - acoustic guitar only, no vocals]\n\n"
+            "[Verse 1]\n风吹过山坡的树梢\n\n"
+            "[Chorus]\n我们在光里慢慢奔跑\n\n"
+            "[Outro - fade out, no vocals]\n```\n",
+            encoding="utf-8",
+        )
+        res = module.validate_prompt_lyrics(str(sample))
+        assert res.get("valid") is True, res

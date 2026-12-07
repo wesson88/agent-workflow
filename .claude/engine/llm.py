@@ -470,7 +470,11 @@ def _call_anthropic_sdk(
     """
     import anthropic  # 延迟 import
     key = os.environ.get(api_cfg["key_env"], "")
-    client = anthropic.Anthropic(api_key=key, timeout=300.0) if key else anthropic.Anthropic(timeout=300.0)
+    # max_retries=0：关闭 SDK 内层隐藏重试，重试统一由下方外层循环控制，避免叠加静默等待。
+    client = (
+        anthropic.Anthropic(api_key=key, timeout=300.0, max_retries=0)
+        if key else anthropic.Anthropic(timeout=300.0, max_retries=0)
+    )
 
     # B1：3-block 系统 prompt。Anthropic API 最多 4 个 cache breakpoint，
     # 这里用 2 个（static + dynamic_own），dynamic_upstream 不打 cache。
@@ -570,11 +574,26 @@ def _call_openai_compat(
     - stream_options.include_usage 拿真实 usage；provider 不支持该参数时
       降级重试一次（usage 记 -1 表示未知），不阻断主路径
     """
+    import httpx  # 延迟 import（openai SDK 必带依赖）
     import openai  # 延迟 import
     from openai import OpenAI
 
     key = os.environ.get(api_cfg["key_env"], "") or "sk-no-key"  # ollama 等不验 key
-    client = OpenAI(api_key=key, base_url=api_cfg.get("base_url"), timeout=300.0)
+    # 依据：connect=30s / read=120s / write=30s / pool=30s 与 hard_timeout_s=600s / heartbeat_log_s=30s
+    # 均为拍脑袋初值（2026-12-07 依据 编排引擎-Gemini兼容调用静默等待-2026-12-06 收紧），
+    # 待积累真实角色耗时分布后按 api_cfg 覆盖校准。
+    connect_timeout = float(api_cfg.get("connect_timeout_s", 30.0))
+    read_timeout = float(api_cfg.get("read_timeout_s", 120.0))
+    hard_timeout_s = float(api_cfg.get("hard_timeout_s", 600.0))
+    heartbeat_log_s = float(api_cfg.get("heartbeat_log_s", 30.0))
+    timeout_cfg = httpx.Timeout(
+        connect=connect_timeout, read=read_timeout, write=30.0, pool=30.0,
+    )
+    # max_retries=0：关闭 OpenAI SDK 默认 2 次内层重试，避免与外层 range(4) 叠加成 12 次静默重试。
+    client = OpenAI(
+        api_key=key, base_url=api_cfg.get("base_url"),
+        timeout=timeout_cfg, max_retries=0,
+    )
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -585,20 +604,27 @@ def _call_openai_compat(
         openai.RateLimitError,
         openai.APITimeoutError,
         openai.APIConnectionError,
+        TimeoutError,
     )
     base_delay = 5.0
     include_usage = True
     for attempt in range(4):
         chunks: list[str] = []
         usage = None
+        first_token_s: float | None = None
         try:
             t0 = time.monotonic()
+            last_heartbeat = t0
             kwargs: dict = dict(
                 model=api_cfg["model"],
                 messages=messages,
                 max_tokens=max_tokens,
                 stream=True,
             )
+            if api_cfg.get("reasoning_effort"):
+                kwargs["reasoning_effort"] = api_cfg["reasoning_effort"]
+            if api_cfg.get("extra_body"):
+                kwargs["extra_body"] = api_cfg["extra_body"]
             if include_usage:
                 kwargs["stream_options"] = {"include_usage": True}
             try:
@@ -611,17 +637,43 @@ def _call_openai_compat(
                     stream = client.chat.completions.create(**kwargs)
                 else:
                     raise
-            for chunk in stream:
-                # include_usage 时最后一个 chunk 无 choices、带 usage
-                if getattr(chunk, "usage", None):
-                    usage = chunk.usage
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta.content
-                if delta:
-                    if print_stream:
-                        print(delta, end="", flush=True)
-                    chunks.append(delta)
+            try:
+                for chunk in stream:
+                    now = time.monotonic()
+                    if now - t0 > hard_timeout_s:
+                        raise TimeoutError(
+                            f"OpenAI 兼容流式调用总时长超硬上限 {hard_timeout_s:.0f}s"
+                        )
+                    # include_usage 时最后一个 chunk 无 choices、带 usage
+                    if getattr(chunk, "usage", None):
+                        usage = chunk.usage
+                    delta = (
+                        chunk.choices[0].delta.content
+                        if chunk.choices else None
+                    )
+                    if delta:
+                        if first_token_s is None:
+                            first_token_s = round(now - t0, 3)
+                        last_heartbeat = now
+                        if print_stream:
+                            print(delta, end="", flush=True)
+                        chunks.append(delta)
+                    elif heartbeat_log_s > 0 and now - last_heartbeat >= heartbeat_log_s:
+                        last_heartbeat = now
+                        got_chars = sum(len(c) for c in chunks)
+                        print(
+                            f"[llm_wait] {role_name or '(unknown)'} "
+                            f"({model_name or api_cfg.get('model')}) "
+                            f"已等待 {now - t0:.0f}s，已收 {got_chars} chars...",
+                            file=sys.stderr, flush=True,
+                        )
+            finally:
+                close_fn = getattr(stream, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
             elapsed = time.monotonic() - t0
             if print_stream:
                 print()
@@ -631,6 +683,7 @@ def _call_openai_compat(
                 f"[tokens] input={in_tok if in_tok is not None else '?'}"
                 f" output={out_tok if out_tok is not None else '?'}"
                 f" elapsed={elapsed:.1f}s"
+                + (f" first_token={first_token_s:.1f}s" if first_token_s is not None else "")
             )
             _append_token_audit("info", "llm_call", {
                 "role": role_name or "(unknown)",
@@ -641,6 +694,7 @@ def _call_openai_compat(
                 "cache_read_input_tokens": 0,
                 "cache_creation_input_tokens": 0,
                 "elapsed_s": round(elapsed, 3),
+                "first_token_s": first_token_s,
                 "attempt": attempt,
                 "track": "openai_compat",
                 **({"images": len(attachments)} if attachments else {}),

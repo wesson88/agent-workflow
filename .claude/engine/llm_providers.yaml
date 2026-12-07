@@ -391,6 +391,9 @@ gemini-4-neon:
     key_env: GEMINI_API_KEY_PAID
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     model: gemini-4-neon
+    # 依据：2026-12-05 音乐域实测 HIGH + 8192/16000 均返回空文本，
+    # LOW + 8192 三次调用均返回完整 FILE 块（见 音乐域-Suno三输入字段与Neon作词输出预算-2026-12-05）。
+    reasoning_effort: low
 
 # Gemini 4 代首发型号（2026-10，Stable API 非 preview；低幻觉/知识工作定位）。
 # 批判者试运行接入（vault 角色基因同批切换）；输入上下文 1M、输出上限 1M，
