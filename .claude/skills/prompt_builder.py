@@ -317,6 +317,7 @@ def build_task_skill_block(
     vault_root: "Path | None" = None,
     max_chars_per_skill: int = 3000,
     total_budget: int = 12_000,
+    receipt: list[dict] | None = None,
 ) -> str:
     """按任务命中的 wikilink 列表，读取对应 skill 文件并组装注入块。
 
@@ -336,6 +337,7 @@ def build_task_skill_block(
     from engine.config import VAULT_ROOT as _VAULT_ROOT
     from engine.wikilink import resolve_target, _stem_index
     from engine.obsidian_io import split_frontmatter
+    from engine.ability_loader import _receipt_item
 
     root = vault_root if vault_root is not None else _VAULT_ROOT
 
@@ -373,6 +375,7 @@ def build_task_skill_block(
 
         _, body = split_frontmatter(raw)
         body = body.strip()
+        original_chars = len(body)
 
         # 单文件截断
         if len(body) > max_chars_per_skill:
@@ -383,10 +386,19 @@ def build_task_skill_block(
         if len(body) > remaining:
             body = body[:remaining] + f"\n…（总预算已满，截断）"
             parts.append(f"=== Skill: [[{target}]] ===\n{body}")
+            if receipt is not None:
+                receipt.append(_receipt_item(
+                    path, body, source="task_wikilink", tier="full", truncated=True,
+                ))
             total += len(body)
             break
 
         parts.append(f"=== Skill: [[{target}]] ===\n{body}")
+        if receipt is not None:
+            receipt.append(_receipt_item(
+                path, body, source="task_wikilink", tier="full",
+                truncated=original_chars > max_chars_per_skill,
+            ))
         total += len(body)
 
     if not parts:

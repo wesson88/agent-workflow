@@ -41,6 +41,7 @@ from engine import (
     load_role,
 )
 from engine.config import project_code_root as _project_code_root
+from engine.ability_loader import _receipt_item, _record_skill_block_receipt
 
 ROLE = "后端工程师"
 
@@ -71,6 +72,7 @@ def _load_task_skills(
     - 去重：wikilink 已加载的 stem 不再 keyword 重复注入
     - upstream_text + project 用于扩大 keyword 匹配上下文与 file_patterns 扫码
     """
+    receipt: list[dict] = []
     # ── 1. wikilink 显式路径（保留原逻辑）─────────────────────
     try:
         result = expand_wikilinks(
@@ -99,6 +101,11 @@ def _load_task_skills(
                 f"=== Skill 引用: [[{e.wikilink.target}]] "
                 f"({e.path.name if e.path else '?'}) ===\n{e.content}"
             )
+            if e.path:
+                receipt.append(_receipt_item(
+                    e.path, e.content, source="wikilink", tier="full",
+                    truncated="…（截断：" in e.content,
+                ))
 
     wikilink_block = ""
     if wikilink_parts:
@@ -123,10 +130,11 @@ def _load_task_skills(
         t.rsplit("/", 1)[-1].removesuffix(".md") for t in wikilink_loaded
     }
     dedup_hits = [(p, r) for p, r in hits if p.stem not in wikilink_stems]
-    keyword_block, keyword_loaded = render_triggered_block(dedup_hits)
+    keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
 
     # ── 3. 合并 + 日志 ──────────────────────────────────────
     skill_block = wikilink_block + keyword_block
+    _record_skill_block_receipt(ROLE, skill_block, receipt)
     print(
         f"[{ROLE}] skill 触发：wikilink={len(wikilink_loaded)} "
         f"keyword={len(keyword_loaded)} union={len(wikilink_loaded) + len(keyword_loaded)}"

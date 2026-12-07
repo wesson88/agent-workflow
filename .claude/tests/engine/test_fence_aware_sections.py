@@ -193,14 +193,16 @@ class TestVaultSectionRefsIntact:
             body = hits[0].read_text(encoding="utf-8")
             got, _ = extract_section(body, sec)
             # 真实全节：同样用围栏感知切，作为期望值
-            start, ref = False, []
+            start_level, ref = 0, []
             for ln, f in iter_lines_with_fence_state(body.splitlines(keepends=True)):
-                if not f and ln.startswith("## "):
-                    if start:
+                heading = re.match(r"^(#{1,6}) (.*)$", ln) if not f else None
+                if heading:
+                    level = len(heading.group(1))
+                    if start_level and level <= start_level:
                         break
-                    if sec.lower() in ln[3:].strip().lower():
-                        start = True
-                if start:
+                    if not start_level and sec.lower() in heading.group(2).strip().lower():
+                        start_level = level
+                if start_level:
                     ref.append(ln)
             ref_text = "".join(ref)
             if not ref_text:

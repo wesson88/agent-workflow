@@ -145,19 +145,19 @@ class TestPrecisionHits:
 
     def test_backend_B1_hits_env_scenario(self):
         stems = _hits(SKILL_ROOT / "后端工程师", SCENARIO_BACKEND_ENV)
-        assert any(s.startswith("B1-") for s in stems), (
+        assert any(s.startswith("B01-") for s in stems), (
             f"B1（环境变量）在 env 场景应命中；实测命中：{stems}"
         )
 
     def test_backend_B6_hits_static_scenario(self):
         stems = _hits(SKILL_ROOT / "后端工程师", SCENARIO_BACKEND_STATIC)
-        assert any(s.startswith("B6-") for s in stems), (
+        assert any(s.startswith("B06-") for s in stems), (
             f"B6（静态资源）在 static 场景应命中；实测命中：{stems}"
         )
 
     def test_backend_B7_hits_async_scenario(self):
         stems = _hits(SKILL_ROOT / "后端工程师", SCENARIO_BACKEND_ASYNC)
-        assert any(s.startswith("B7-") for s in stems), (
+        assert any(s.startswith("B07-") for s in stems), (
             f"B7（FastAPI async）在 async 场景应命中；实测命中：{stems}"
         )
 
@@ -165,31 +165,31 @@ class TestPrecisionHits:
         """B5 空集守卫 always=True，任何场景都应命中。"""
         for scenario in (SCENARIO_BACKEND_ENV, SCENARIO_BACKEND_STATIC, SCENARIO_BACKEND_ASYNC):
             stems = _hits(SKILL_ROOT / "后端工程师", scenario)
-            assert any(s.startswith("B5-") for s in stems), (
+        assert any(s.startswith("B05-") for s in stems), (
                 f"B5（always=True）应恒命中；场景命中：{stems}"
             )
 
     def test_arch_A2_hits_budget_scenario(self):
         stems = _hits(SKILL_ROOT / "架构师", SCENARIO_ARCH_BUDGET)
-        assert any(s.startswith("A2-") for s in stems), (
+        assert any(s.startswith("A02-") for s in stems), (
             f"A2（失败模式）在 budget 场景应命中；实测：{stems}"
         )
 
     def test_arch_A3_hits_deps_scenario(self):
         stems = _hits(SKILL_ROOT / "架构师", SCENARIO_ARCH_DEPS)
-        assert any(s.startswith("A3-") for s in stems), (
+        assert any(s.startswith("A03-") for s in stems), (
             f"A3（依赖锁定）在 deps 场景应命中；实测：{stems}"
         )
 
     def test_arch_A4_hits_deps_scenario(self):
         stems = _hits(SKILL_ROOT / "架构师", SCENARIO_ARCH_DEPS)
-        assert any(s.startswith("A4-") for s in stems), (
+        assert any(s.startswith("A04-") for s in stems), (
             f"A4（降级路径）在 deps 场景应命中；实测：{stems}"
         )
 
     def test_arch_A5_hits_review_scenario(self):
         stems = _hits(SKILL_ROOT / "架构师", SCENARIO_ARCH_REVIEW)
-        assert any(s.startswith("A5-") for s in stems), (
+        assert any(s.startswith("A05-") for s in stems), (
             f"A5（评审决策 lockstep）在 review 场景应命中；实测：{stems}"
         )
 

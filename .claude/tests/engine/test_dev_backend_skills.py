@@ -59,6 +59,23 @@ def test_single_backend_skill_stem(tmp_vault: Path):
     assert "[[B5-空集守卫]]" in block  # 段头保留原引用
 
 
+def test_subprocess_backend_records_actual_skill_without_body(tmp_vault: Path, monkeypatch):
+    _write(
+        tmp_vault / "20-知识/角色技能/se/后端工程师/B99-回执测试.md",
+        "# B99\n\nSECRET_SKILL_BODY",
+    )
+    monkeypatch.setenv("AGENT_RUN_ID", "backend-run")
+    events = []
+    monkeypatch.setattr("engine.audit.append_audit", events.append)
+    block, loaded, _ = dev_backend_main._load_task_skills("[[B99-回执测试]]")
+    assert "SECRET_SKILL_BODY" in block
+    assert loaded == ["B99-回执测试"]
+    receipt = next(e for e in events if e.get("type") == "skill_block_receipt")
+    assert receipt["run_id"] == "backend-run"
+    assert receipt["skills"][0]["stem"] == "B99-回执测试"
+    assert "SECRET_SKILL_BODY" not in str(receipt)
+
+
 def test_multiple_backend_skills(tmp_vault: Path):
     _write(tmp_vault / "20-知识/角色技能/se/后端工程师/B5-空集守卫.md", "B5 内容")
     _write(tmp_vault / "20-知识/角色技能/se/后端工程师/B7-FastAPI共享资源async.md", "B7 内容")

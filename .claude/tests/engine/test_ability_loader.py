@@ -10,6 +10,8 @@ test_ability_loader.py — 能力加载统一层（架构演进第 4 步）
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -62,6 +64,42 @@ class _FakeRole:
 
 
 class TestAssemble:
+    def test_run_receipt_records_actual_explicit_skill_without_body(self, tmp_path, monkeypatch):
+        import engine
+        from engine import wikilink
+
+        class BackendRole:
+            name = "后端工程师"
+            domain = "se"
+            rule_refs = ()
+
+        skill = tmp_path / "20-知识" / "角色技能" / "se" / "后端工程师" / "B99-测试技能.md"
+        _write(skill, "---\ntype: skill\ntrigger:\n  always: false\n  keywords: []\n  file_patterns: []\n---\n# B99\n\n## 核心约束\n\nSECRET_MARKER_FOR_PROMPT\n")
+        monkeypatch.setattr(engine, "VAULT_ROOT", tmp_path)
+        monkeypatch.setattr(wikilink, "VAULT_ROOT", tmp_path)
+        wikilink.invalidate_cache()
+        monkeypatch.setenv("AGENT_RUN_ID", "run-123")
+        monkeypatch.setenv("AGENT_SKILL_RECALL", "explicit_only")
+        events: list[dict] = []
+        monkeypatch.setattr("engine.audit.append_audit", events.append)
+
+        context, _ = al.assemble_user_context(BackendRole(), "请用 [[B99-测试技能]]", "BASE")
+        receipts = [event for event in events if event.get("type") == "ability_load_receipt"]
+        assert len(receipts) == 1
+        receipt = receipts[0]
+        assert receipt["run_id"] == "run-123"
+        assert receipt["role"] == "后端工程师"
+        assert receipt["context_sha256"] == hashlib.sha256(context.encode("utf-8")).hexdigest()
+        assert receipt["skills"][0]["stem"] == "B99-测试技能"
+        assert receipt["skills"][0]["source"] == "wikilink"
+        assert receipt["skills"][0]["tier"] == "full"
+        assert "SECRET_MARKER_FOR_PROMPT" not in json.dumps(receipt, ensure_ascii=False)
+        block_receipts = [event for event in events if event.get("type") == "skill_block_receipt"]
+        assert len(block_receipts) == 1
+        assert block_receipts[0]["skills"][0]["stem"] == "B99-测试技能"
+        assert "SECRET_MARKER_FOR_PROMPT" not in json.dumps(block_receipts[0], ensure_ascii=False)
+        wikilink.invalidate_cache()
+
     def test_hints_and_order(self, tmp_path, monkeypatch):
         import engine
         monkeypatch.setattr(engine, "VAULT_ROOT", tmp_path)

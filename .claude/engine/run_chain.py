@@ -77,17 +77,28 @@ def parse_chain_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--skip-wiring-audit", action="store_true",
-        help="仅跳过开跑前本地接线预检（不取消 --require-remote-audit；会如实记入运行清单）",
+        help="仅跳过开跑前本地接线预检；正常运行仍要求远端审计（会如实记入运行清单）",
     )
     parser.add_argument(
         "--require-remote-audit", action="store_true",
-        help="要求 vault 工作区干净且当前 HEAD SHA 通过远端可信 agent/wiring-audit 核验",
+        help="兼容旧调用；正常开跑现已默认要求远端可信审计",
+    )
+    parser.add_argument(
+        "--local-unverified", action="store_true",
+        help="显式本地试跑例外：跳过远端审计，仍执行本地接线预检；须配合 --skip-git 或 --dry-run-manifest",
     )
     parser.add_argument(
         "--vault-repo", default=None,
-        help="配合 --require-remote-audit 指定 vault 的 GitHub owner/repo（缺省从 origin 推导）",
+        help="指定远端审计的 vault GitHub owner/repo（缺省从 origin 推导）",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.local_unverified and args.require_remote_audit:
+        parser.error("--local-unverified 与 --require-remote-audit 不能同时使用")
+    if args.local_unverified and args.skip_wiring_audit:
+        parser.error("本地未验证试跑不能跳过本地接线预检")
+    if args.local_unverified and not (args.skip_git or args.dry_run_manifest):
+        parser.error("本地未验证试跑须配合 --skip-git，避免本轮自动提交或推送")
+    return args
 
 
 # ── 列出模板 ────────────────────────────────────────────
@@ -156,7 +167,8 @@ def main() -> int:
             start_from=args.start_from,
             end_at=args.end_at,
             skip_wiring_audit=args.skip_wiring_audit,
-            require_remote_audit=args.require_remote_audit,
+            require_remote_audit=not args.local_unverified,
+            local_unverified=args.local_unverified,
             vault_repo=args.vault_repo,
             dry_run=args.dry_run_manifest,
         )
@@ -204,11 +216,17 @@ def main() -> int:
         print(f"⚠️ 取 vault 脏路径快照失败，本轮跑完将跳过 git 同步：{e}")
 
     # 按工作流声明设置技能召回模式（贯通所有 in_process 节点与 subprocess 子进程）
+    prev_run_id = os.environ.get("AGENT_RUN_ID")
+    os.environ["AGENT_RUN_ID"] = manifest["run_id"]
     prev_recall = os.environ.get("AGENT_SKILL_RECALL")
     os.environ["AGENT_SKILL_RECALL"] = template.skill_recall
     try:
         final_state = graph.invoke(initial_state)
     finally:
+        if prev_run_id is None:
+            os.environ.pop("AGENT_RUN_ID", None)
+        else:
+            os.environ["AGENT_RUN_ID"] = prev_run_id
         if prev_recall is None:
             os.environ.pop("AGENT_SKILL_RECALL", None)
         else:

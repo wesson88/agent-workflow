@@ -590,6 +590,17 @@ def load_prompt_contracts(path: Path | None = None) -> list[dict[str, Any]]:
     return [c for c in raw.get("contracts", []) if isinstance(c, dict)]
 
 
+def render_prompt_structure(artifact: str) -> str:
+    """把登记表中的结构要求注入生产者；缺登记时拒绝继续生成。"""
+    for entry in load_prompt_contracts():
+        if entry.get("artifact") == artifact:
+            structure = str(entry.get("prompt_structure", "")).strip()
+            if structure:
+                return structure
+            break
+    raise ValueError(f"产物 {artifact} 缺少 prompt_structure 契约")
+
+
 def _audit_prompt_contracts(
     roles: list[role_loader.Role],
     vault_root: Path,
@@ -620,6 +631,12 @@ def _audit_prompt_contracts(
         expected_lint = str(entry.get("expected_lint", "")).strip()
         require_blocking = bool(entry.get("require_blocking", True))
         validator_script = str(entry.get("validator_script", "")).strip()
+
+        if not str(entry.get("prompt_structure", "")).strip():
+            issues.append({
+                "role": role_name or "(empty)", "artifact": artifact or "(empty)",
+                "reason": "登记契约缺少运行时 prompt_structure",
+            })
 
         if role_name:
             registered_roles.add(role_name)
@@ -676,7 +693,17 @@ def _audit_prompt_contracts(
                 "reason": f"登记的 vault 校验脚本不存在：{validator_script}",
             })
 
-    # 透明列出尚未登记契约的 subprocess 业务角色（advisory，不进 strict 误杀）
+    # 封闭历史例外：仅存量三个角色继续 advisory；新有产物 subprocess 角色必须登记。
+    import yaml
+
+    contract_file = contracts_path or _PROMPT_CONTRACTS_PATH
+    raw_contracts = (
+        yaml.safe_load(contract_file.read_text(encoding="utf-8")) or {}
+        if contract_file.is_file() else {}
+    )
+    legacy_advisory = set(raw_contracts.get(
+        "legacy_advisory_roles", ["架构师", "技术主管", "后端工程师"],
+    ))
     unregistered_subproc: list[str] = []
     for r in roles:
         if r.executor != "subprocess" or r.name in registered_roles or not r.produces:
@@ -685,6 +712,11 @@ def _audit_prompt_contracts(
             sd = workflow.role_to_skill_dir(r.name)
             if (config.PROJECT_ROOT / ".claude" / "skills" / sd / "main.py").is_file():
                 unregistered_subproc.append(f"{r.name} ({sd})")
+                if r.name not in legacy_advisory:
+                    issues.append({
+                        "role": r.name, "artifact": "(unregistered)",
+                        "reason": "新增有产物 subprocess 角色未登记 prompt_contracts",
+                    })
         except Exception:
             continue
 

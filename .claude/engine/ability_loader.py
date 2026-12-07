@@ -32,7 +32,35 @@ system 侧机制**不在**本模块：capability_refs 摘要（build_system_prom
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sys
+
+
+def _receipt_item(path, payload: str, *, source: str, tier: str, truncated: bool) -> dict:
+    return {
+        "stem": path.stem,
+        "source": source,
+        "tier": tier,
+        "chars": len(payload),
+        "content_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        "truncated": truncated,
+    }
+
+
+def _record_skill_block_receipt(role_name: str, block: str, skills: list[dict]) -> None:
+    """子进程角色直接调用 skill loader 时，也留下本轮实际注入的摘要。"""
+    run_id = os.environ.get("AGENT_RUN_ID")
+    if not run_id:
+        return
+    from .audit import append_audit, utc_now
+
+    append_audit({
+        "timestamp": utc_now(), "type": "skill_block_receipt", "run_id": run_id,
+        "role": role_name, "skills": list(skills),
+        "block_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
+        "block_chars": len(block),
+    })
 
 
 def _warn_audit(mechanism: str, role_name: str, detail: str) -> None:
@@ -286,6 +314,8 @@ def load_genre_skill_block(
     task_text: str,
     upstream_text: str = "",
     domain: str = "music",
+    *,
+    receipt: list[dict] | None = None,
 ) -> tuple[str, str]:
     """双路径加载：wikilink 显式 ∪ keyword 触发，按 stem 去重 union。
 
@@ -300,8 +330,12 @@ def load_genre_skill_block(
     )
     from engine.obsidian_io import split_frontmatter
 
+    if receipt is None:
+        receipt = []
+
     role_dir = VAULT_ROOT / "20-知识" / "角色技能" / domain / role_name
     if not role_dir.is_dir():
+        _record_skill_block_receipt(role_name, "", receipt)
         return "", f"skill 目录不存在：{role_dir}"
 
     wikilink_parts: list[str] = []
@@ -339,6 +373,7 @@ def load_genre_skill_block(
                 # 2026-08-17：wikilink 显式点名 = 最强相关度信号 → 完整载荷。
                 # 见 load_skill_block 同位注释。
                 core = extract_full_payload(body).strip()
+                was_truncated = len(core) > 3000
                 if len(core) > 3000:
                     core = core[:3000] + (
                         f"\n\n…（截断：原文 {len(core)} 字符，本次取前 3000）"
@@ -347,6 +382,8 @@ def load_genre_skill_block(
                     f"=== Skill (wikilink:[[{e.wikilink.target}]] · full) ===\n{core}"
                 )
                 wikilink_loaded.append(e.path.stem)
+                if receipt is not None:
+                    receipt.append(_receipt_item(e.path, core, source="wikilink", tier="full", truncated=was_truncated))
             wikilink_unresolved = list(result.unresolved)
         except Exception as exc:
             msg = f"wikilink 展开失败（{type(exc).__name__}: {exc}），仅走 keyword 路径"
@@ -385,7 +422,7 @@ def load_genre_skill_block(
             gate_note = f"gated={len(blocked)}"
         dedup_hits = kept
 
-    keyword_block, keyword_loaded = render_triggered_block(dedup_hits)
+    keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
     keyword_body = ""
     if keyword_block:
         idx = keyword_block.find("=== Skill")
@@ -398,6 +435,7 @@ def load_genre_skill_block(
             hint += f"（{gate_note}：keyword 命中的全是非本项目流派，{gate_reason}）"
         if wikilink_unresolved:
             hint += f"（wikilink unresolved={wikilink_unresolved}）"
+        _record_skill_block_receipt(role_name, "", receipt)
         return "", hint
 
     sections: list[str] = []
@@ -420,6 +458,7 @@ def load_genre_skill_block(
         hint_parts.append(f"unresolved={len(wikilink_unresolved)}")
     if gate_note:
         hint_parts.append(gate_note)
+    _record_skill_block_receipt(role_name, block, receipt)
     return block, " / ".join(hint_parts)
 
 
@@ -895,6 +934,7 @@ def load_skill_block(
     domain: str = "se",
     *,
     code_root=None,
+    receipt: list[dict] | None = None,
 ) -> tuple[str, str]:
     """通用双路径 skill 加载（D1 推广用，覆盖 SE 域 5 角色）。
 
@@ -909,8 +949,12 @@ def load_skill_block(
     )
     from engine.obsidian_io import split_frontmatter
 
+    if receipt is None:
+        receipt = []
+
     role_dir = VAULT_ROOT / "20-知识" / "角色技能" / domain / role_name
     if not role_dir.is_dir():
+        _record_skill_block_receipt(role_name, "", receipt)
         return "", f"skill 目录不存在：{role_dir}"
 
     wikilink_parts: list[str] = []
@@ -940,6 +984,7 @@ def load_skill_block(
                 # 详细规则 + 反例），不再只给 111 字的 `## 核心约束` 论点句。
                 # 上限仍 3000，与改造前一致（body 来自全文读盘，不是 e.content）。
                 core = extract_full_payload(body).strip()
+                was_truncated = len(core) > 3000
                 if len(core) > 3000:
                     core = core[:3000] + (
                         f"\n\n…（截断：原文 {len(core)} 字符，本次取前 3000）"
@@ -948,6 +993,8 @@ def load_skill_block(
                     f"=== Skill (wikilink:[[{e.wikilink.target}]] · full) ===\n{core}"
                 )
                 wikilink_loaded.append(e.path.stem)
+                if receipt is not None:
+                    receipt.append(_receipt_item(e.path, core, source="wikilink", tier="full", truncated=was_truncated))
             wikilink_unresolved = list(result.unresolved)
         except Exception as exc:
             msg = f"wikilink 展开失败（{type(exc).__name__}: {exc}），仅走 keyword 路径"
@@ -961,7 +1008,7 @@ def load_skill_block(
     )
     _loaded = set(wikilink_loaded)
     dedup_hits = [m for m in _scored if m.path.stem not in _loaded]
-    keyword_block, keyword_loaded = render_triggered_block(dedup_hits)
+    keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
     keyword_body = ""
     if keyword_block:
         idx = keyword_block.find("=== Skill")
@@ -971,6 +1018,7 @@ def load_skill_block(
         hint = "双路径均空"
         if wikilink_unresolved:
             hint += f"（wikilink unresolved={wikilink_unresolved}）"
+        _record_skill_block_receipt(role_name, "", receipt)
         return "", hint
 
     sections: list[str] = []
@@ -991,6 +1039,7 @@ def load_skill_block(
     ]
     if wikilink_unresolved:
         hint_parts.append(f"unresolved={len(wikilink_unresolved)}")
+    _record_skill_block_receipt(role_name, block, receipt)
     return block, " / ".join(hint_parts)
 
 
@@ -1060,6 +1109,7 @@ def assemble_user_context(
     返回 (context, hints)；hints 按机制给一句话（调用方统一打日志）。
     """
     hints: dict[str, str] = {}
+    skill_receipt: list[dict] = []
     context = base_context
 
     rule_block, hints["rule_refs"] = load_rule_block(role.rule_refs)
@@ -1091,7 +1141,7 @@ def assemble_user_context(
         if prim_block:
             context = context + "\n\n" + prim_block
         skill_block, hints["skill"] = load_genre_skill_block(
-            role.name, task, base_context,
+            role.name, task, base_context, receipt=skill_receipt,
         )
     else:
         # se 侧**刻意未改**：它的 filter 是 `lambda wl: True`（允许跨目录，
@@ -1102,7 +1152,7 @@ def assemble_user_context(
         # 里了，又以 `=== Skill (wikilink:…) ===` 进来一次），吃掉整个 12000 额度。
         # 同一类问题、量比 music 更大，但改法影响 se 全域 → 待单独拍板，不顺手改。
         skill_block, hints["skill"] = load_skill_block(
-            role.name, task, context, code_root=code_root,
+            role.name, task, context, code_root=code_root, receipt=skill_receipt,
         )
     if skill_block:
         context = context + "\n\n" + skill_block
@@ -1110,5 +1160,20 @@ def assemble_user_context(
     adapter_block, hints["domain_adapter"] = load_domain_adapter(role.name, domain)
     if adapter_block:
         context = context + adapter_block
+
+    run_id = os.environ.get("AGENT_RUN_ID")
+    if run_id:
+        from .audit import append_audit, utc_now
+        append_audit({
+            "timestamp": utc_now(),
+            "type": "ability_load_receipt",
+            "run_id": run_id,
+            "role": role.name,
+            "skill_recall_mode": os.environ.get("AGENT_SKILL_RECALL", "auto"),
+            "rule_refs": list(role.rule_refs),
+            "skills": skill_receipt,
+            "context_sha256": hashlib.sha256(context.encode("utf-8")).hexdigest(),
+            "context_chars": len(context),
+        })
 
     return context, hints

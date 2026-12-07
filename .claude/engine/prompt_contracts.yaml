@@ -1,5 +1,6 @@
 # .claude/engine/prompt_contracts.yaml
 # 引擎内硬编码输出结构的契约登记表（用于 wiring_audit 与跨仓样例回归）
+# schema_version 2：新增运行时 prompt_structure 与历史角色封闭例外；再扩展字段或例外须升版。
 #
 # 设计原则：不做脆弱的自然语言提示词静态解析，只做「有契约必须挂校验器」的确定性核对
 # + 用真实 vault lint 跑样例回归。凡在 .claude/skills/*/main.py 硬编码输出结构且对应
@@ -13,6 +14,15 @@
 # - require_blocking: 是否要求注册表声明 lint_blocking: true（默认 true）
 # - validator_script: 可选，vault 侧校验脚本相对路径（存在性核验）
 # - sample_content  : 可选，符合本引擎硬编码输出结构的最小样例，供测试调用真实校验器回归
+# - prompt_structure: 运行时注入生产者提示词的结构要求；修改后须让样例通过真实 lint
+# - legacy_advisory_roles: 迁移前已有、暂未登记硬编码契约的 subprocess 角色封闭白名单；新增角色必须登记
+
+schema_version: 2
+
+legacy_advisory_roles:
+  - 架构师
+  - 技术主管
+  - 后端工程师
 
 contracts:
   - role: 音乐总监
@@ -21,6 +31,9 @@ contracts:
     expected_lint: music_final_suno_prompt
     require_blocking: true
     validator_script: 00-系统/可执行技能/lyrics-audit/scripts/lyrics_audit.py
+    prompt_structure: |
+      - `final-Suno-prompt.md` 含 §1 使用指引、§2 Style 代码块、紧随其后的 `### Exclude Styles` 独立代码块、§3 Lyrics 代码块、§4 汇编决策追溯、§5 字符数自计明细。
+      - Exclude Styles 用逗号分隔排除词，不写 No/Don't 前缀；没有排除项时保留空代码块。Style 中不得保留 No/Don't 排除词行。
     sample_content: |
       # final-Suno-prompt
 

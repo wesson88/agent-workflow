@@ -162,6 +162,7 @@ def test_strict_rejects_prompt_contract_without_validator(mini_vault: Path, monk
         "  - role: 架构师\n"
         "    artifact: PRD\n"
         "    expected_lint: music_final_suno_prompt\n"
+        "    prompt_structure: '## PRD'\n"
         "    require_blocking: true\n",
     )
     monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", contracts_file)
@@ -176,6 +177,33 @@ def test_strict_rejects_prompt_contract_without_validator(mini_vault: Path, monk
     assert report["prompt_contracts"]["summary"]["issues"] == 1
     assert "未在注册表挂接 lint 校验器" in report["prompt_contracts"]["issues"][0]["reason"]
     assert any("硬编码输出契约缺校验器" in v for v in wiring_audit.strict_violations(report))
+
+
+def test_new_producing_subprocess_role_requires_contract(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    skill = tmp_path / ".claude" / "skills" / "new_producer"
+    skill.mkdir(parents=True)
+    (skill / "main.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(wiring_audit.config, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(wiring_audit.workflow, "role_to_skill_dir", lambda name: "new_producer")
+    monkeypatch.setattr(wiring_audit.artifact_registry, "load_registry", lambda: {})
+    role = SimpleNamespace(name="新产出角色", executor="subprocess", produces=["产物"])
+    report = wiring_audit._audit_prompt_contracts([role], tmp_path)
+    assert any("新增有产物 subprocess 角色未登记" in issue["reason"]
+               for issue in report["issues"])
+
+
+def test_registered_contract_requires_runtime_prompt_structure(mini_vault: Path, monkeypatch):
+    contracts_file = mini_vault / "contracts_without_structure.yaml"
+    contracts_file.write_text(
+        "contracts:\n  - role: 架构师\n    artifact: PRD\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", contracts_file)
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert any("prompt_structure" in issue["reason"]
+               for issue in report["prompt_contracts"]["issues"])
 
 
 def test_strict_mode_and_snapshot_write(mini_vault: Path):

@@ -40,6 +40,7 @@ from engine import (
 )
 from engine.llm import call_llm
 from engine.config import UTILITY_MODEL, ROLE_FALLBACK_MODEL
+from engine.ability_loader import _record_skill_block_receipt
 from engine.wikilink import parse_wikilinks
 
 ROLE = "技术主管"
@@ -586,7 +587,12 @@ def _run_pass_split(
         # 注：机制是 wikilink 驱动的，与（已于 2026-08-25 废弃的）frontmatter
         # `skill_refs` 字段无关 —— 原注释写「skill_refs 动态裁剪」是误导。
         task_wikilinks = [wl.target for wl in parse_wikilinks(summary)]
-        skill_block = build_task_skill_block(task_wikilinks, side) if task_wikilinks else ""
+        skill_receipt: list[dict] = []
+        skill_block = (
+            build_task_skill_block(task_wikilinks, side, receipt=skill_receipt)
+            if task_wikilinks else ""
+        )
+        _record_skill_block_receipt(ROLE, skill_block, skill_receipt)
         if skill_block:
             # 将 skill 块注入 system prompt dynamic 段
             detail_system_prompt = (system_prompt[0], system_prompt[1] + "\n\n" + skill_block)

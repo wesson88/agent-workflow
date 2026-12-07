@@ -105,9 +105,16 @@ def test_missing_required_output_blocks_module_confirmation(tmp_path, monkeypatc
     workflow.invalidate_cache()
     from engine import run_chain
     monkeypatch.setattr(run_chain, "dirty_paths", lambda: set())
+    # 本用例只验证产物失败传递；隔离本地试跑的 Git/远端审计预检。
+    monkeypatch.setattr(
+        run_chain, "build_run_manifest",
+        lambda *args, **kwargs: {"run_id": "artifact-integration", "allowed_to_run": True},
+    )
+    monkeypatch.setattr(run_chain, "record_manifest", lambda manifest: None)
+    monkeypatch.setattr(run_chain, "render_manifest_text", lambda manifest: "local test")
     monkeypatch.setattr(
         sys, "argv",
-        ["run_chain.py", "--workflow", "缺产物验收", "--project", "demo", "--task", "test", "--skip-git"],
+        ["run_chain.py", "--workflow", "缺产物验收", "--project", "demo", "--task", "test", "--skip-git", "--local-unverified"],
     )
     assert run_chain.main() == 1
     assert parse_manifest(manifest)[0]["status"] == "pending"

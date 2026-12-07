@@ -49,6 +49,7 @@ from engine import (
 )
 from engine.role_loader import load_role
 from engine.music_policy_bridge import resolve_project_music_policy, format_music_policy
+from engine.wiring_audit import render_prompt_structure
 
 ROLE = "音乐总监"
 
@@ -329,8 +330,7 @@ def _run_aggregation(
         "固定输出 `### Exclude Styles` 及恰好一个代码块（不带 `No`/`Don't` 前缀的逗号分隔词；无排除项留空代码块）\n"
         "6. **Lyrics 段不受 Style 字符上限限制**；按 [[Suno-汇编次序#4.1 Lyrics 结构契约 v1.1.0（新终稿与新试验稿）]] 写结构标签、独立指令与完整唱词\n\n"
         "**输出结构**：\n"
-        "- `final-Suno-prompt.md` 含 §1 使用指引 + §2 Style 段（``` 包裹）+ ### Exclude Styles（``` 包裹）"
-        "+ §3 Lyrics 段（``` 包裹）+ §4 汇编决策追溯（每条补丁吸收/跳过的理由）+ §5 字符数自计明细"
+        f"{render_prompt_structure('final-Suno-prompt')}\n"
         f"{fb_section}\n"
         f"{render_required_outputs(output_rels)}"
     )

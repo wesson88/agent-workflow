@@ -7,8 +7,9 @@ engine/run_manifest.py — 单次运行绑定清单与开跑两级预检（零 L
    - artifact_check_mode（fail / warn / off）
    - 本地接线预检结果（复用 wiring_audit.build_wiring_report + strict_violations，
      允许 AGENT_ARTIFACT_CHECK=warn/off 运行时逃生口，其余 strict 违规拒跑）
-   - 可选远端审计核验结果（--require-remote-audit：遇 vault dirty 必拒跑，
-     干净时调 scripts/verify_agent_audit.py 按精确 SHA 核验；与 --skip-wiring-audit 独立记账）
+   - 默认远端审计核验结果（vault dirty 必拒跑，干净时调
+     scripts/verify_agent_audit.py 按精确 SHA 核验）；显式 --local-unverified
+     试跑例外仍保留本地接线预检，并禁止本轮引擎 Git 同步。
    - 按 graph.build.slice_steps 切片后的待执行步骤：复用 wiring_audit 派生的 active_gates、
      角色 rule_refs、产物注册表 lint_blocking（静态快照），以及仅基于当前 --task 的技能召回预览
 2. 将清单写入 audit.jsonl 并立即 flush（拒跑前亦须落盘，避免滞留内存缓冲）。
@@ -16,6 +17,7 @@ engine/run_manifest.py — 单次运行绑定清单与开跑两级预检（零 L
 
 from __future__ import annotations
 
+import uuid
 import importlib.util
 import re
 import subprocess
@@ -135,6 +137,7 @@ def build_run_manifest(
     end_at: str | None = None,
     skip_wiring_audit: bool = False,
     require_remote_audit: bool = False,
+    local_unverified: bool = False,
     vault_repo: str | None = None,
     dry_run: bool = False,
     vault_root: Path | None = None,
@@ -185,7 +188,7 @@ def build_run_manifest(
             "passed": None,
             "repo": resolved_repo,
             "sha": vault_git.get("sha"),
-            "reason": None,
+            "reason": "显式本地未验证试跑" if local_unverified else None,
         }
     else:
         if vault_git.get("dirty") is True:
@@ -289,6 +292,7 @@ def build_run_manifest(
         block_reasons.append(f"远端审计核验未通过：{remote_audit['reason']}")
 
     return {
+        "run_id": uuid.uuid4().hex,
         "timestamp": audit.utc_now(),
         "type": "run_manifest",
         "dry_run": dry_run,
@@ -308,6 +312,7 @@ def build_run_manifest(
         "skill_recall_mode": template.skill_recall,
         "local_wiring_audit": local_audit,
         "remote_audit": remote_audit,
+        "local_unverified": local_unverified,
         "allowed_to_run": len(block_reasons) == 0,
         "block_reasons": block_reasons,
         "steps_static_snapshot": steps_snapshot,
@@ -347,7 +352,7 @@ def render_manifest_text(manifest: dict[str, Any]) -> str:
 
     ra = manifest["remote_audit"]
     if not ra["required"]:
-        ra_desc = "未要求（默认本地模式）"
+        ra_desc = "未核验（显式本地未验证试跑）" if manifest.get("local_unverified") else "未要求（调用方未启用）"
     elif ra["passed"]:
         ra_desc = f"✅ PASS ({ra['repo']}@{str(ra['sha'] or '')[:12]})"
     else:

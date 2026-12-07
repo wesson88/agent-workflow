@@ -610,6 +610,7 @@ def _call_openai_compat(
     )
     base_delay = 5.0
     include_usage = True
+    deadline = time.monotonic() + hard_timeout_s
     for attempt in range(4):
         chunks: list[str] = []
         usage = None
@@ -637,30 +638,64 @@ def _call_openai_compat(
                 kwargs["extra_body"] = api_cfg["extra_body"]
             if include_usage:
                 kwargs["stream_options"] = {"include_usage": True}
+            events: queue.Queue = queue.Queue()
+            stopped = threading.Event()
+            stream_ref: list = []
+
+            def receive_stream() -> None:
+                nonlocal include_usage
+                try:
+                    try:
+                        stream = client.chat.completions.create(**kwargs)
+                    except openai.BadRequestError as e:
+                        if include_usage and "stream_options" in str(e):
+                            include_usage = False
+                            kwargs.pop("stream_options", None)
+                            stream = client.chat.completions.create(**kwargs)
+                        else:
+                            raise
+                    stream_ref.append(stream)
+                    try:
+                        for item in stream:
+                            if stopped.is_set():
+                                break
+                            events.put(("chunk", item))
+                    finally:
+                        close_fn = getattr(stream, "close", None)
+                        if callable(close_fn):
+                            close_fn()
+                    events.put(("done", None))
+                except Exception as exc:
+                    events.put(("error", exc))
+
+            worker = threading.Thread(target=receive_stream, daemon=True, name="openai-stream")
+            worker.start()
             try:
-                stream = client.chat.completions.create(**kwargs)
-            except openai.BadRequestError as e:
-                # 个别 OpenAI 兼容端点不认 stream_options → 去掉后降级重试一次
-                if include_usage and "stream_options" in str(e):
-                    include_usage = False
-                    kwargs.pop("stream_options", None)
-                    stream = client.chat.completions.create(**kwargs)
-                else:
-                    raise
-            try:
-                for chunk in stream:
-                    now = time.monotonic()
-                    if now - t0 > hard_timeout_s:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
                         raise TimeoutError(
                             f"OpenAI 兼容流式调用总时长超硬上限 {hard_timeout_s:.0f}s"
                         )
+                    wait_for = min(remaining, heartbeat_log_s) if heartbeat_log_s > 0 else remaining
+                    try:
+                        kind, payload = events.get(timeout=wait_for)
+                    except queue.Empty:
+                        kind, payload = "heartbeat", None
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise TimeoutError(
+                            f"OpenAI 兼容流式调用总时长超硬上限 {hard_timeout_s:.0f}s"
+                        )
+                    if kind == "done":
+                        break
+                    if kind == "error":
+                        raise payload
                     # include_usage 时最后一个 chunk 无 choices、带 usage
-                    if getattr(chunk, "usage", None):
+                    chunk = payload if kind == "chunk" else None
+                    if chunk is not None and getattr(chunk, "usage", None):
                         usage = chunk.usage
-                    delta = (
-                        chunk.choices[0].delta.content
-                        if chunk.choices else None
-                    )
+                    delta = (chunk.choices[0].delta.content if chunk and chunk.choices else None)
                     if delta:
                         if first_token_s is None:
                             first_token_s = round(now - t0, 3)
@@ -678,12 +713,11 @@ def _call_openai_compat(
                             file=sys.stderr, flush=True,
                         )
             finally:
-                close_fn = getattr(stream, "close", None)
-                if callable(close_fn):
-                    try:
-                        close_fn()
-                    except Exception:
-                        pass
+                stopped.set()
+                if worker.is_alive() and stream_ref:
+                    close_fn = getattr(stream_ref[0], "close", None)
+                    if callable(close_fn):
+                        threading.Thread(target=close_fn, daemon=True, name="openai-close").start()
             elapsed = time.monotonic() - t0
             if print_stream:
                 print()
@@ -712,7 +746,7 @@ def _call_openai_compat(
             })
             return "".join(chunks)
         except _RETRYABLE as e:
-            if attempt == 3:
+            if attempt == 3 or time.monotonic() >= deadline:
                 raise
             wait = base_delay * (2 ** attempt)
             retry_after = getattr(getattr(e, "response", None), "headers", None)
@@ -724,6 +758,10 @@ def _call_openai_compat(
                     except ValueError:
                         pass
             print(f"[llm_retry] {type(e).__name__}，等待 {wait:.0f}s 后重试（{attempt + 1}/3）", flush=True)
+            if time.monotonic() + wait >= deadline:
+                raise TimeoutError(
+                    f"OpenAI 兼容流式调用总时长超硬上限 {hard_timeout_s:.0f}s"
+                ) from e
             time.sleep(wait)
     raise RuntimeError("unreachable")
 
@@ -785,10 +823,14 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
     直接子进程，CLI 可能有 node 孙进程存活 —— F7 立项 §8 风险项）。"""
     try:
         if os.name == "nt":
-            subprocess.run(
+            result = subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                 capture_output=True, timeout=15,
             )
+            # taskkill 可能因沙箱/权限返回非零且未杀掉直接子进程；至少保证调用方
+            # 持有的 Popen 不会继续悬挂。孙进程覆盖仍以 taskkill 成功为准。
+            if result.returncode != 0 and proc.poll() is None:
+                proc.kill()
         else:
             proc.kill()
     except Exception as e:

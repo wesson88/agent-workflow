@@ -27,6 +27,23 @@ import engine.config as engine_config
 from technical_lead import main as tl_mod
 
 
+def test_task_skill_builder_reports_actual_injected_payload(tmp_path: Path):
+    from prompt_builder import build_task_skill_block
+
+    skill = tmp_path / "20-知识" / "角色技能" / "se" / "后端工程师" / "B99-任务技能.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\ntype: skill\n---\nSECRET_TASK_SKILL", encoding="utf-8")
+    receipt = []
+    block = build_task_skill_block(
+        ["20-知识/角色技能/se/后端工程师/B99-任务技能"],
+        "后端", vault_root=tmp_path, receipt=receipt,
+    )
+    assert "SECRET_TASK_SKILL" in block
+    assert receipt[0]["stem"] == "B99-任务技能"
+    assert receipt[0]["source"] == "task_wikilink"
+    assert "SECRET_TASK_SKILL" not in str(receipt)
+
+
 # ══════════════════════════════════════════════════════
 # 共享 fixture
 # ══════════════════════════════════════════════════════

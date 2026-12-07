@@ -58,9 +58,9 @@ class TestWholeWordKeyword:
                         whole_word=True)
         assert not m.matched
 
-    def test_默认仍是子串匹配(self, reggae_primitive):
-        """全域技能 keyword 按子串写（api 要命中 apis），默认行为不变。"""
-        assert score_skill(reggae_primitive, "Reggaeton").matched
+    def test_默认使用_ascii_整词匹配(self, reggae_primitive):
+        """ASCII 词默认按词边界；中文触发词仍可匹配复合短语。"""
+        assert not score_skill(reggae_primitive, "Reggaeton").matched
 
     @pytest.mark.parametrize("text", [
         "roots reggae 骨架", "Reggae, dub", "(reggae)", "民谣雷鬼 fusion",

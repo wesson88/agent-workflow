@@ -13,6 +13,7 @@ test_openai_compat_and_contract_sync.py — 问题 4（API 假活）与问题 3�
 from __future__ import annotations
 
 import importlib.util
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,34 @@ def _chunk(content: str | None = None, usage=None):
 
 
 class TestOpenAICompatGuards:
+    def test_hard_deadline_interrupts_blocked_stream_read(self, monkeypatch):
+        closed = []
+
+        class BlockedStream:
+            def __iter__(self):
+                time.sleep(0.2)
+                yield _chunk("too late")
+
+            def close(self):
+                closed.append(True)
+
+        class FakeOpenAI:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(create=lambda **ckw: BlockedStream())
+                )
+
+        import openai
+        monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+        start = time.monotonic()
+        with pytest.raises(TimeoutError, match="超硬上限"):
+            llm._call_openai_compat(
+                {"key_env": "TEST_KEY", "model": "blocked", "hard_timeout_s": 0.03},
+                "sys", "usr", 256, print_stream=False,
+            )
+        assert time.monotonic() - start < 0.15
+        assert closed
+
     def test_gemini_4_neon_declares_supports_reasoning_effort_not_global_lock(self):
         prov = llm.get_provider("gemini-4-neon")
         assert prov["api"]["supports_reasoning_effort"] is True
@@ -135,12 +164,12 @@ class TestOpenAICompatGuards:
                 },
                 "sys", "usr", 256, print_stream=False, role_name="混音师",
             )
-        assert closed_count == 4  # 外层 4 次尝试每次都正确关闭流
+        assert closed_count == 1  # 同一调用的硬截止时间已到，不再重复尝试
 
     def test_stream_wait_emits_heartbeat_log(self, monkeypatch, capsys):
         class HeartbeatStream:
             def __iter__(self):
-                yield _chunk("")
+                time.sleep(0.04)
                 yield _chunk("ok")
 
         class FakeOpenAI:
@@ -153,16 +182,12 @@ class TestOpenAICompatGuards:
         monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
         monkeypatch.setattr(llm, "_append_token_audit", lambda *a, **kw: None)
 
-        # t0=0, 第一个空 chunk 时 now=35 (> heartbeat 30), 第二个 chunk now=36, 结束 elapsed now=37
-        clock = iter([0.0, 35.0, 36.0, 37.0])
-        monkeypatch.setattr(llm.time, "monotonic", lambda: next(clock))
-
         out = llm._call_openai_compat(
             {
                 "key_env": "TEST_KEY",
                 "model": "gemini-4-neon",
-                "heartbeat_log_s": 30.0,
-                "hard_timeout_s": 600.0,
+                "heartbeat_log_s": 0.01,
+                "hard_timeout_s": 1.0,
             },
             "sys", "usr", 256, print_stream=False, role_name="混音师",
         )
@@ -171,12 +196,73 @@ class TestOpenAICompatGuards:
 
 
 class TestMusicDirectorContractAlignment:
+    def test_aggregation_uses_registered_structure_in_actual_prompt(self, tmp_path, monkeypatch):
+        from engine import wiring_audit
+        from music_director import main as director
+
+        captured = []
+        monkeypatch.setattr(director, "build_system_prompt", lambda *a, **kw: "system")
+        monkeypatch.setattr(director, "read_input_files", lambda paths: "upstream")
+        monkeypatch.setattr(director, "resolve_project_music_policy", lambda project: {
+            "values": {
+                "style_hard_chars": {"value": 1000},
+                "style_target_chars": {"value": 900},
+            },
+        })
+        monkeypatch.setattr(director, "format_music_policy", lambda policy: "")
+        monkeypatch.setattr(director, "load_rule_block", lambda refs: ("", "none"))
+        monkeypatch.setattr(director, "load_genre_primitive_block", lambda *a: ("", "none"))
+        monkeypatch.setattr(director, "load_genre_skill_block", lambda *a: ("", "none"))
+
+        def capture_call(system_prompt, user_prompt, *args, **kwargs):
+            captured.append(user_prompt)
+            return 0
+
+        monkeypatch.setattr(director, "_call_and_write", capture_call)
+        role = SimpleNamespace(rule_refs=[])
+        assert director._run_aggregation("demo", "汇编", [], role) == 0
+        structure = wiring_audit.render_prompt_structure("final-Suno-prompt")
+        assert structure in captured[-1]
+        assert "### Exclude Styles" in captured[-1]
+        assert "Vocal + No-list 不可删" not in captured[-1]
+
+        # 修改登记数据后再装配一次，证明运行路径读取登记表，而非只通过源码字面量检查。
+        override = tmp_path / "prompt_contracts.yaml"
+        override.write_text(
+            "contracts:\n  - artifact: final-Suno-prompt\n"
+            "    prompt_structure: 'CONTRACT_OVERRIDE_MARKER'\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", override)
+        assert director._run_aggregation("demo", "汇编", [], role) == 0
+        assert "CONTRACT_OVERRIDE_MARKER" in captured[-1]
+        assert structure not in captured[-1]
+
     def test_aggregation_prompt_matches_three_field_contract(self):
         src = (
             Path(__file__).resolve().parents[2] / "skills" / "music_director" / "main.py"
         ).read_text(encoding="utf-8")
         assert "Vocal + No-list 不可删" not in src
-        assert "### Exclude Styles" in src
+        assert "render_prompt_structure" in src
+
+    def test_registered_sample_mutation_is_rejected_by_real_lint(self, tmp_path: Path, monkeypatch):
+        from engine import artifact_check, wiring_audit
+
+        contract = next(c for c in wiring_audit.load_prompt_contracts()
+                        if c["artifact"] == "final-Suno-prompt")
+        sample = contract["sample_content"]
+        assert "### Exclude Styles" in sample
+        broken = sample.replace("### Exclude Styles", "### Exclusions")
+        monkeypatch.setattr(
+            "engine.music_policy_bridge.resolve_project_music_policy",
+            lambda proj: {"values": {"style_hard_chars": {"value": 1000}}},
+        )
+        target = tmp_path / "final-Suno-prompt.md"
+        target.write_text(broken, encoding="utf-8")
+        issues = artifact_check._LINTS[contract["expected_lint"]](
+            broken, project="contract-test", path=target,
+        )
+        assert issues, "删除契约必需字段必须被真实 lint 拒绝"
 
     def test_three_field_sample_passes_real_vault_lyrics_audit(self, tmp_path: Path):
         script = VAULT_ROOT / "00-系统" / "可执行技能" / "lyrics-audit" / "scripts" / "lyrics_audit.py"

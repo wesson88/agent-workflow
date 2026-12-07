@@ -53,6 +53,7 @@ files + 项目代码自动召回。
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -619,6 +620,7 @@ def render_triggered_block(
     max_chars_per_skill: int = 3000,
     max_chars_per_pointer: int = 500,
     total_char_budget: int = 12_000,
+    receipt: list[dict] | None = None,
 ) -> tuple[str, list[str]]:
     """把命中结果渲染成可注入 prompt 的段落，**按相关度分级填预算**。
 
@@ -669,6 +671,7 @@ def render_triggered_block(
     # ── 读盘一次，算出两级载荷 ────────────────────────────────
     ptr: dict[Path, str] = {}
     full: dict[Path, str] = {}
+    truncated: dict[Path, dict[str, bool]] = {}
     usable: list[SkillMatch] = []
     for m in matches:
         try:
@@ -680,10 +683,15 @@ def render_triggered_block(
         # 两级载荷各有上限。指针必须用**更紧**的 max_chars_per_pointer：
         # 否则一份无结构文档的 lead-in（= 全文）只被 3000 卡住，4 张就吃满
         # 12K 预算 —— 正是改造前 UI设计师 12/17 被挤掉的机制原封不动搬过来。
-        ptr[m.path] = _clip(
-            extract_pointer_payload(body), min(max_chars_per_pointer, max_chars_per_skill),
-        )
-        full[m.path] = _clip(extract_full_payload(body), max_chars_per_skill)
+        pointer_payload = extract_pointer_payload(body)
+        full_payload = extract_full_payload(body)
+        pointer_limit = min(max_chars_per_pointer, max_chars_per_skill)
+        truncated[m.path] = {
+            "pointer": len(pointer_payload) > pointer_limit,
+            "full": len(full_payload) > max_chars_per_skill,
+        }
+        ptr[m.path] = _clip(pointer_payload, pointer_limit)
+        full[m.path] = _clip(full_payload, max_chars_per_skill)
         usable.append(m)
     if not usable:
         return "", []
@@ -767,6 +775,15 @@ def render_triggered_block(
         head = f"=== Skill (auto-trigger:{m.reason} · {tier}): [[{m.path.stem}]] ==="
         parts.append(f"{head}\n{payload}" if payload else head)
         loaded_stems.append(m.path.stem)
+        if receipt is not None:
+            receipt.append({
+                "stem": m.path.stem,
+                "source": m.reason.split(":", 1)[0],
+                "tier": tier,
+                "chars": len(payload),
+                "content_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+                "truncated": truncated[m.path][tier],
+            })
 
     n_full = len(upgraded & {m.path for m in chosen})
     skill_block = (

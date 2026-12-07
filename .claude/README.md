@@ -58,8 +58,11 @@ Obsidian-backed multi-agent 工作流编排引擎。本仓只放**代码**，所
 ## 入口
 
 ```bash
-# 跑一条完整链路（默认 "技术开发" 工作流）
+# 跑一条完整链路（默认 "技术开发" 工作流；先核验 vault HEAD 的远端审计状态）
 python .claude/engine/run_chain.py --task "..." --project myproj
+
+# 本地未提交改动的试跑：仍执行本地接线预检，本轮引擎不做 Git 同步
+python .claude/engine/run_chain.py --task "..." --project myproj --local-unverified --skip-git
 
 # 列出所有可用工作流
 python .claude/engine/run_chain.py --list-workflows
@@ -67,6 +70,9 @@ python .claude/engine/run_chain.py --list-workflows
 # 自检（不调 Claude）
 python .claude/engine/_smoke_test.py
 ```
+
+`--skip-git` 只控制引擎跑完后的 Git 同步，不修改 Obsidian Git 插件设置。
+Obsidian Git 的自动拉取不经过引擎的远端状态核验；跨客户端消费 `agent` 提交仍须走可信核验入口。
 
 ## 扩展指引
 
