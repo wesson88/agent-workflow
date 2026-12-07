@@ -11,12 +11,26 @@ git_sync.py — vault 仓库的 git 工作流封装。
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
+import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Callable
 
-from .config import VAULT_ROOT
+from .config import PROJECT_ROOT, VAULT_ROOT
+
+_GITHUB_REPO_RE = re.compile(
+    r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?$",
+    re.IGNORECASE,
+)
+
+
+class AgentAuditRejectedError(RuntimeError):
+    """远端 origin/agent 提交未通过可信 agent/wiring-audit 核验，隔离拒绝消费。"""
 
 
 AGENT_BRANCH = "agent"
@@ -114,9 +128,73 @@ def _origin_url() -> str:
     return _run("remote", "get-url", "origin", capture=True).stdout.strip()
 
 
+def _parse_github_repo(url: str) -> str | None:
+    m = _GITHUB_REPO_RE.search(url.strip())
+    return m.group(1) if m else None
+
+
+def _load_remote_verifier() -> Callable[..., tuple[bool, str]]:
+    script = PROJECT_ROOT / "scripts" / "verify_agent_audit.py"
+    if not script.is_file():
+        raise FileNotFoundError(f"远端审计核验脚本缺失：{script}")
+    spec = importlib.util.spec_from_file_location("agent_workflow_verify_agent_audit", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载远端审计核验脚本：{script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.verify_agent_audit
+
+
+def verify_remote_agent_tip(
+    repo: str | None = None,
+    *,
+    fetch: bool = True,
+    verifier: Callable[..., tuple[bool, str]] | None = None,
+) -> str:
+    """核验 origin/agent 当前精确 SHA 是否通过远端可信审计；未通过抛出 AgentAuditRejectedError。"""
+    if fetch:
+        _run("fetch", "origin", AGENT_BRANCH)
+    remote_sha = _run("rev-parse", f"origin/{AGENT_BRANCH}", capture=True).stdout.strip().lower()
+    if not remote_sha:
+        raise AgentAuditRejectedError(f"无法解析 origin/{AGENT_BRANCH} 的精确 SHA")
+    resolved_repo = repo or _parse_github_repo(_origin_url())
+    if not resolved_repo:
+        raise AgentAuditRejectedError("缺少 vault GitHub 仓库名（请传 --repo owner/repo 或配置 GitHub origin）")
+    fn = verifier or _load_remote_verifier()
+    ok, reason = fn(resolved_repo, sha=remote_sha)
+    if not ok:
+        raise AgentAuditRejectedError(
+            f"隔离未通过审计的 origin/{AGENT_BRANCH} 提交 {remote_sha[:12]}：{reason}"
+        )
+    return remote_sha
+
+
+def pull_verified_agent(
+    repo: str | None = None,
+    *,
+    verifier: Callable[..., tuple[bool, str]] | None = None,
+) -> str:
+    """受控消费入口：先核验 origin/agent 精确 SHA 通过可信远端审计，再快进本地 agent 分支。"""
+    if _has_uncommitted():
+        raise RuntimeError("vault 工作区存在未提交改动，拒绝拉取覆盖；请先提交或暂存")
+    verified_sha = verify_remote_agent_tip(repo=repo, fetch=True, verifier=verifier)
+    branches = _run("branch", "--format=%(refname:short)", capture=True).stdout.split()
+    if AGENT_BRANCH not in branches:
+        _run("switch", "-c", AGENT_BRANCH, verified_sha)
+    else:
+        if _current_branch() != AGENT_BRANCH:
+            _run("switch", AGENT_BRANCH)
+        _run("merge", "--ff-only", verified_sha)
+    return verified_sha
+
+
 # ── 公共 API ─────────────────────────────────────────────
-def ensure_on_agent_branch() -> None:
-    """切到 agent 分支；不存在则从 origin/agent（或 main）创建。"""
+def ensure_on_agent_branch(
+    *,
+    verify_remote: bool = True,
+    verifier: Callable[..., tuple[bool, str]] | None = None,
+) -> None:
+    """切到 agent 分支；本地不存在且需消费 origin/agent 时先核验远端可信审计。"""
     if _current_branch() == AGENT_BRANCH:
         return
     # 已存在的本地分支
@@ -124,11 +202,15 @@ def ensure_on_agent_branch() -> None:
     if AGENT_BRANCH in branches:
         _run("switch", AGENT_BRANCH)
         return
-    # 尝试从 origin/agent 创建
+    # 尝试从 origin/agent 创建（先核验远端审计状态，未通过即隔离）
     _run("fetch", "origin", check=False)
     remote_branches = _run("branch", "-r", "--format=%(refname:short)", capture=True).stdout.split()
     if f"origin/{AGENT_BRANCH}" in remote_branches:
-        _run("switch", "-c", AGENT_BRANCH, f"origin/{AGENT_BRANCH}")
+        if verify_remote:
+            verified_sha = verify_remote_agent_tip(fetch=False, verifier=verifier)
+            _run("switch", "-c", AGENT_BRANCH, verified_sha)
+        else:
+            _run("switch", "-c", AGENT_BRANCH, f"origin/{AGENT_BRANCH}")
     else:
         # 从当前 main 创建并 push -u
         _run("switch", "-c", AGENT_BRANCH)
@@ -275,3 +357,28 @@ def sync_after_run(
             "审阅完成后请手动 Merge。"
         ),
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="vault 仓受控 git 同步工具")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_pull = sub.add_parser(
+        "pull-agent",
+        help="先核验 origin/agent 精确 SHA 通过远端可信审计，再快进本地 agent 分支",
+    )
+    p_pull.add_argument("--repo", default=None, help="vault GitHub owner/repo（缺省从 origin 推导）")
+    args = parser.parse_args(argv)
+
+    if args.command == "pull-agent":
+        try:
+            sha = pull_verified_agent(repo=args.repo)
+            print(f"✅ 已消费通过远端可信审计的 agent 提交：{sha}")
+            return 0
+        except (AgentAuditRejectedError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
