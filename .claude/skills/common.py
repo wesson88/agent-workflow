@@ -1075,30 +1075,35 @@ def call_llm_for_role(
     角色显式声明上限，如复盘者 / 角色审计器 / 讨论场参与者）。
     """
     input_budget: int | None = None
+    reasoning_effort: str | None = None
     try:
         role = load_role(role_name_or_alias)
         max_tokens = role.max_tokens
         model = role.model
         display_name = role.name
         input_budget = role.budget_input_tokens
+        reasoning_effort = role.reasoning_effort
     except RoleNotFound:
         max_tokens = _DEFAULT_MAX_TOKENS
         model = ROLE_FALLBACK_MODEL
         display_name = role_name_or_alias
 
     budget_note = f", input_budget={input_budget}" if input_budget else ""
+    effort_note = f", reasoning_effort={reasoning_effort}" if reasoning_effort else ""
     print(
-        f"[{display_name}] 调用 LLM (model={model}, max_tokens={max_tokens}{budget_note})...",
+        f"[{display_name}] 调用 LLM (model={model}, max_tokens={max_tokens}{budget_note}{effort_note})...",
         flush=True,
     )
 
-    return _llm_call_llm(
-        system_prompt, user_prompt,
+    call_kw: dict = dict(
         model=model, max_tokens=max_tokens,
         input_budget=input_budget,
         role_name=display_name,
         attachments=attachments,
     )
+    if reasoning_effort is not None:
+        call_kw["reasoning_effort"] = reasoning_effort
+    return _llm_call_llm(system_prompt, user_prompt, **call_kw)
 
 
 # 向后兼容：旧代码调用 call_claude(system, user, role) 继续有效

@@ -391,9 +391,8 @@ gemini-4-neon:
     key_env: GEMINI_API_KEY_PAID
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     model: gemini-4-neon
-    # 依据：2026-12-05 音乐域实测 HIGH + 8192/16000 均返回空文本，
-    # LOW + 8192 三次调用均返回完整 FILE 块（见 音乐域-Suno三输入字段与Neon作词输出预算-2026-12-05）。
-    reasoning_effort: low
+    # 能力声明：支持按角色基因 frontmatter `reasoning_effort` 透传（不在此全局绑死 low，避免连带锁死作曲等其他角色）。
+    supports_reasoning_effort: true
 
 # Gemini 4 代首发型号（2026-10，Stable API 非 preview；低幻觉/知识工作定位）。
 # 批判者试运行接入（vault 角色基因同批切换）；输入上下文 1M、输出上限 1M，
@@ -407,6 +406,7 @@ gemini-4-argon:
     key_env: GEMINI_API_KEY_PAID
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     model: gemini-4-argon
+    supports_reasoning_effort: true
 
 # ── Ollama（本地）─────────────────────────────────────────
 # 默认监听 http://localhost:11434/v1，OpenAI 兼容

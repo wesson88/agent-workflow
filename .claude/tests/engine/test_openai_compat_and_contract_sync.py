@@ -29,9 +29,10 @@ def _chunk(content: str | None = None, usage=None):
 
 
 class TestOpenAICompatGuards:
-    def test_gemini_4_neon_has_low_reasoning_effort(self):
+    def test_gemini_4_neon_declares_supports_reasoning_effort_not_global_lock(self):
         prov = llm.get_provider("gemini-4-neon")
-        assert prov["api"]["reasoning_effort"] == "low"
+        assert prov["api"]["supports_reasoning_effort"] is True
+        assert "reasoning_effort" not in prov["api"]
 
     def test_max_retries_zero_segmented_timeout_and_reasoning_effort(self, monkeypatch):
         captured: dict = {}
@@ -70,11 +71,12 @@ class TestOpenAICompatGuards:
                 "key_env": "TEST_KEY",
                 "base_url": "https://example.invalid/v1",
                 "model": "gemini-4-neon",
-                "reasoning_effort": "low",
+                "supports_reasoning_effort": True,
                 "connect_timeout_s": 15,
                 "read_timeout_s": 45,
             },
             "sys", "usr", 256, print_stream=False, role_name="作词", model_name="gemini-4-neon",
+            reasoning_effort="low",
         )
         assert out == "hello world"
         assert fake_stream.closed is True
@@ -83,6 +85,20 @@ class TestOpenAICompatGuards:
         assert isinstance(t, httpx.Timeout)
         assert t.connect == 15.0 and t.read == 45.0
         assert captured["create_kw"]["reasoning_effort"] == "low"
+
+    def test_unsupported_reasoning_effort_raises_fail_closed(self, monkeypatch):
+        class FakeOpenAI:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **ckw: None))
+
+        import openai
+        monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+        with pytest.raises(ValueError, match="supports_reasoning_effort"):
+            llm._call_openai_compat(
+                {"key_env": "TEST_KEY", "model": "plain-model"},
+                "sys", "usr", 256, print_stream=False,
+                role_name="作词", model_name="plain-model", reasoning_effort="low",
+            )
 
     def test_stream_hard_timeout_aborts_and_closes_stream(self, monkeypatch):
         closed_count = 0

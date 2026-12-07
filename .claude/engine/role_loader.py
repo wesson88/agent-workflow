@@ -179,6 +179,10 @@ class Role:
     # 集合封闭，非法值降级 subprocess + warn。
     executor: str = "subprocess"
 
+    # 角色级思考档声明（可选，封闭枚举 low/medium/high）：由角色基因自主决定，
+    # 不在共享 provider 上全局绑死；透传前由 wiring_audit 与 llm.py 校验 provider 能力。
+    reasoning_effort: str | None = None
+
     @property
     def all_names(self) -> tuple[str, ...]:
         """name + aliases 的并集，用于查找匹配。"""
@@ -575,6 +579,16 @@ def _build_role(
         )
         executor = "subprocess"
 
+    raw_effort = fm.get("reasoning_effort")
+    reasoning_effort: str | None = None
+    if raw_effort is not None and str(raw_effort).strip():
+        norm_effort = str(raw_effort).strip().lower()
+        if norm_effort not in ("low", "medium", "high"):
+            raise ValueError(
+                f"{role_name}: reasoning_effort='{raw_effort}' 非法（允许 low/medium/high）"
+            )
+        reasoning_effort = norm_effort
+
     return Role(
         name=role_name,
         aliases=_seq(fm.get("aliases")),
@@ -607,6 +621,7 @@ def _build_role(
         external_outputs=_seq(fm.get("external_outputs")),
         vision_inputs=_seq(fm.get("vision_inputs")),
         executor=executor,
+        reasoning_effort=reasoning_effort,
     )
 
 

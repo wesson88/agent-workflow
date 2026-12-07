@@ -244,6 +244,8 @@ def build_run_manifest(
         if step.type == "linear" and step.role:
             role_obj = roles_by_alias.get(step.role)
             item["role"] = role_obj.name if role_obj else step.role
+            item["model"] = role_obj.model if role_obj else None
+            item["reasoning_effort"] = role_obj.reasoning_effort if role_obj else None
             item["rule_refs_static"] = list(role_obj.rule_refs) if role_obj else []
             item["blocking_produce_lints_static"] = (
                 _blocking_lints_for_role(role_obj, registry) if role_obj else []
@@ -332,7 +334,11 @@ def render_manifest_text(manifest: dict[str, Any]) -> str:
     for st in manifest["steps_static_snapshot"]:
         label = st.get("role") or st.get("name") or st["type"]
         gates = ", ".join(st["active_gates_static"]) if st["active_gates_static"] else "无自动门禁"
-        lines.append(f"  #{st['index']} [{st['type']}] {label} → 门禁: {gates}")
+        model_info = ""
+        if st.get("model"):
+            effort = f", reasoning_effort={st['reasoning_effort']}" if st.get("reasoning_effort") else ""
+            model_info = f" (model={st['model']}{effort})"
+        lines.append(f"  #{st['index']} [{st['type']}] {label}{model_info} → 门禁: {gates}")
         if st.get("blocking_produce_lints_static"):
             lines.append(f"      blocking lint : {', '.join(st['blocking_produce_lints_static'])}")
         if "rule_refs_static" in st:

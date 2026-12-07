@@ -204,6 +204,7 @@ def call_llm(
     input_budget: int | None = None,
     role_name: str | None = None,
     attachments: list | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
     """统一 LLM 调用入口。
 
@@ -276,7 +277,7 @@ def call_llm(
             return _call_openai_compat(
                 api_cfg, flat, user_prompt, max_tokens, print_stream,
                 role_name=role_name, model_name=model, injection=injection,
-                attachments=attachments,
+                attachments=attachments, reasoning_effort=reasoning_effort,
             )
         raise ValueError(f"未知 api kind：{kind}（provider={model}）")
 
@@ -566,6 +567,7 @@ def _call_openai_compat(
     model_name: str | None = None,
     injection: dict | None = None,
     attachments: list | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
     """2026-07-18 评审修复：此前该路径是"二等公民"——无重试、无超时、
     不落 llm_call 审计事件（gemini/deepseek 角色的 token 消耗在 audit.jsonl
@@ -621,8 +623,16 @@ def _call_openai_compat(
                 max_tokens=max_tokens,
                 stream=True,
             )
-            if api_cfg.get("reasoning_effort"):
-                kwargs["reasoning_effort"] = api_cfg["reasoning_effort"]
+            effective_effort = reasoning_effort or api_cfg.get("reasoning_effort")
+            if effective_effort:
+                if reasoning_effort and not (
+                    api_cfg.get("supports_reasoning_effort") or api_cfg.get("reasoning_effort")
+                ):
+                    raise ValueError(
+                        f"provider '{model_name or api_cfg.get('model')}' 未声明 supports_reasoning_effort: true，"
+                        f"无法透传角色级 reasoning_effort='{reasoning_effort}'"
+                    )
+                kwargs["reasoning_effort"] = effective_effort
             if api_cfg.get("extra_body"):
                 kwargs["extra_body"] = api_cfg["extra_body"]
             if include_usage:

@@ -219,3 +219,23 @@ def test_run_chain_dry_run_manifest_exit_codes(isolated_env, monkeypatch):
         "steps:\n  - 架构师\n---\n# 测试链\n\n裸写必跑。\n",
     )
     assert run_chain.main() == 1
+
+
+def test_provider_capability_mismatch_blocks_preflight(isolated_env, monkeypatch):
+    """角色基因声明 reasoning_effort 但所绑 provider 不支持时，wiring_audit 与开跑预检直接拒跑。"""
+    vault, engine_dir = isolated_env
+    _write(
+        vault / "00-系统" / "角色基因" / "se" / "角色-架构师.md",
+        "---\nrole: 架构师\naliases: [architect]\ndomain: 技术开发\nmodel: codex-cli\n"
+        "reasoning_effort: low\n"
+        'produces:\n  - "[[PRD]]"\n'
+        'rule_refs:\n  - "[[规则A#核心]]"\n---\n# 架构师\n',
+    )
+    role_loader.invalidate_cache()
+    tpl = workflow.load_workflow("测试链")
+    m = run_manifest.build_run_manifest(
+        tpl, project="p", task="t",
+        vault_root=vault, engine_root=engine_dir,
+    )
+    assert m["allowed_to_run"] is False
+    assert any("provider 能力不对齐" in v for v in m["local_wiring_audit"]["violations"])

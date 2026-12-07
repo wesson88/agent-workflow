@@ -29,10 +29,10 @@ from typing import Any
 # 允许直接 `python .claude/engine/wiring_audit.py` 运行
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from engine import artifact_check, artifact_registry, config, role_loader, skill_trigger, wikilink, workflow
+    from engine import artifact_check, artifact_registry, config, llm, role_loader, skill_trigger, wikilink, workflow
     from engine.obsidian_io import atomic_write_text, split_frontmatter
 else:
-    from . import artifact_check, artifact_registry, config, role_loader, skill_trigger, wikilink, workflow
+    from . import artifact_check, artifact_registry, config, llm, role_loader, skill_trigger, wikilink, workflow
     from .obsidian_io import atomic_write_text, split_frontmatter
 
 
@@ -531,6 +531,49 @@ def _audit_source_coverage(
     }
 
 
+def _audit_provider_alignment(roles: list[role_loader.Role]) -> dict[str, Any]:
+    """核对角色基因声明（model / reasoning_effort / vision_inputs）与 llm_providers.yaml 能力是否对齐。"""
+    issues: list[dict[str, str]] = []
+    for role in roles:
+        try:
+            prov = llm.get_provider(role.model)
+        except KeyError:
+            issues.append({
+                "role": role.name,
+                "model": role.model,
+                "kind": "unknown_model",
+                "reason": f"model '{role.model}' 未在 llm_providers.yaml 登记",
+            })
+            continue
+        api_cfg = prov.get("api") or {}
+        if role.reasoning_effort and not (
+            api_cfg.get("supports_reasoning_effort") or api_cfg.get("reasoning_effort")
+        ):
+            issues.append({
+                "role": role.name,
+                "model": role.model,
+                "kind": "unsupported_reasoning_effort",
+                "reason": (
+                    f"基因声明 reasoning_effort='{role.reasoning_effort}'，"
+                    f"但 provider '{role.model}' 未声明 supports_reasoning_effort: true"
+                ),
+            })
+        if role.vision_inputs and not api_cfg.get("vision"):
+            issues.append({
+                "role": role.name,
+                "model": role.model,
+                "kind": "unsupported_vision",
+                "reason": (
+                    f"基因声明 vision_inputs（{len(role.vision_inputs)} 项），"
+                    f"但 provider '{role.model}' 未声明 api.vision: true"
+                ),
+            })
+    return {
+        "summary": {"checked_roles": len(roles), "issues": len(issues)},
+        "issues": issues,
+    }
+
+
 def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
     """Build a read-only wiring report from the vault and engine loaders."""
     root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
@@ -554,6 +597,7 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
         "skills": skills,
         "artifacts": artifacts,
         "doc_gates": _audit_doc_gates(root),
+        "provider_alignment": _audit_provider_alignment(roles),
         "source_coverage": _audit_source_coverage(
             root, roles, loaded_workflows, rules, skills, artifacts,
         ),
@@ -672,6 +716,17 @@ def render_text_report(report: dict[str, Any]) -> str:
         for item in dg["manual_session"]:
             lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
 
+    pa = report.get("provider_alignment") or {"summary": {"checked_roles": 0, "issues": 0}, "issues": []}
+    lines.append(
+        f"\n[6] 角色基因与 Provider 能力对齐（检查 {pa['summary']['checked_roles']} 角色，冲突 {pa['summary']['issues']} 项）"
+    )
+    if pa["issues"]:
+        lines.append("  ❌ 角色声明与 provider 能力不匹配（--strict 拦截）：")
+        for item in pa["issues"]:
+            lines.append(f"      - {item['role']} ({item['model']}): {item['reason']}")
+    else:
+        lines.append("  ✅ 全部角色 model / reasoning_effort / vision_inputs 与 provider 能力对齐。")
+
     return "\n".join(lines)
 
 
@@ -717,6 +772,9 @@ def strict_violations(
         violations.append(f"核心接线来源为空({', '.join(missing_core)})")
     if report["source_coverage"]["skipped"]:
         violations.append(f"存在跳过/解析失败的接线源文件({len(report['source_coverage']['skipped'])})")
+    pa_issues = (report.get("provider_alignment") or {}).get("summary", {}).get("issues", 0)
+    if pa_issues > 0:
+        violations.append(f"角色与 provider 能力不对齐({pa_issues})")
     return violations
 
 
