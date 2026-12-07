@@ -464,6 +464,13 @@ def _run_pass_split(
     # ── Plan call：只列任务大纲（索引正文由引擎模板生成）─────
     # 方案 A（2026-05-21）：剥离 index_md_body 字段。让 LLM 在 JSON 字符串里
     # 写整段 markdown 太脆弱（未转义 `"` 即崩），索引交给模板渲染更稳。
+    from engine.skill_trigger import render_candidate_hints
+
+    candidate_hints = render_candidate_hints(
+        {role_name: VAULT_ROOT / "20-知识" / "角色技能" / "se" / role_name},
+        base_prompt,
+    )
+
     plan_prompt = base_prompt + (
         f"**本轮只列{side}任务大纲（不写任务细节、不写索引正文 — 索引由编排引擎模板生成）**。"
         f"请输出**单个 JSON 块**：\n\n"
@@ -491,8 +498,9 @@ def _run_pass_split(
         "- skill wikilink **只能从上文 §6 工程参考 skill 索引（F-技术主管 / F-后端 / F-前端）中挑**\n"
         f"- 命名规约：`TL<N>-标题` 技术主管域 / `B<N>-标题` 后端域 / `F<N>-标题` 前端域\n"
         "- **禁止编造文件名**——不在索引里出现的 wikilink 一律不写\n"
-        "- 不确定时优先不写 wikilink（下游有 keyword 触发器兜底）\n"
-        "- summary 示例：`T01 实现用户登录 API，含 POST /login + JWT 签发，依赖 [[B7-FastAPI共享资源async]] + [[B5-空集守卫]]`\n"
+        "- 不确定时对照 §6 索引显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
+        "- summary 示例：`T01 实现用户登录 API，含 POST /login + JWT 签发，依赖 [[B07-FastAPI共享资源async]] + [[B05-空集守卫]]`\n"
+        + candidate_hints
     )
 
     if plan is None:

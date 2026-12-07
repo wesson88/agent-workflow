@@ -53,6 +53,7 @@ files + 项目代码自动召回。
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 import sys
@@ -105,13 +106,52 @@ _DISABLE_AUTO_RE = re.compile(
 
 
 _SKILL_RECALL_ENV = "AGENT_SKILL_RECALL"
+_STEP_SKILLS_ENV = "AGENT_STEP_SKILLS"
 _VALID_RECALL_MODES = ("auto", "explicit_only")
 
 
 def current_recall_mode() -> str:
-    """运行期读取技能召回模式：auto（默认）| explicit_only（仅放行 always: true，禁用关键词/文件模式自动召回）。"""
+    """运行期读取技能召回模式：auto（默认）| explicit_only（仅放行 always: true 与步骤声明，禁用关键词/文件模式自动召回）。"""
     raw = os.environ.get(_SKILL_RECALL_ENV, "auto").strip().lower()
     return raw if raw in _VALID_RECALL_MODES else "auto"
+
+
+def _normalize_skill_stem(item: str) -> str:
+    s = item.strip()
+    if s.startswith("[[") and s.endswith("]]"):
+        s = s[2:-2].strip()
+        if "|" in s:
+            s = s.split("|", 1)[0].strip()
+        if "#" in s:
+            s = s.split("#", 1)[0].strip()
+    if "/" in s:
+        s = s.rsplit("/", 1)[-1].strip()
+    if s.endswith(".md"):
+        s = s[:-3].strip()
+    return s
+
+
+def current_step_skills() -> tuple[str, ...]:
+    """运行期读取当前工作流步骤声明的技能 stem 列表（env AGENT_STEP_SKILLS，JSON 数组）。"""
+    raw = os.environ.get(_STEP_SKILLS_ENV, "").strip()
+    if not raw:
+        return ()
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in parsed:
+        if not isinstance(item, str):
+            continue
+        stem = _normalize_skill_stem(item)
+        if stem and stem not in seen:
+            seen.add(stem)
+            out.append(stem)
+    return tuple(out)
 
 
 def is_auto_invocation_disabled(fm: dict | None, body: str = "") -> bool:
@@ -218,6 +258,7 @@ class SkillMatch:
     matched: bool
     reason: str
     always: bool = False
+    step_declared: bool = False
     task_hits: tuple[str, ...] = ()
     upstream_hits: tuple[str, ...] = ()
     pattern_hits: tuple[str, ...] = ()
@@ -251,7 +292,7 @@ class SkillMatch:
            但这是启发式而非实测结论，故只用于前六维全等时决胜。
         """
         return (
-            1 if self.always else 0,
+            1 if (self.always or self.step_declared) else 0,
             len(self.task_hits),
             -self.task_df_sum,
             len(self.pattern_hits),
@@ -329,6 +370,7 @@ def score_skill(
     rel_paths: list[str] | None = None,
     whole_word: bool = True,
     recall_mode: str | None = None,
+    step_skills: Iterable[str] | None = None,
 ) -> SkillMatch:
     """评估单个 skill 的触发与相关度，**不短路**（改造前首个命中即 return）。
 
@@ -354,11 +396,24 @@ def score_skill(
         return SkillMatch(path=skill_path, matched=False, reason="no-trigger")
 
     always = trigger.get("always") is True
+    active_step_skills = (
+        {_normalize_skill_stem(s) for s in step_skills if isinstance(s, str)}
+        if step_skills is not None
+        else set(current_step_skills())
+    )
+    in_step = skill_path.stem in active_step_skills
+
     effective_mode = (recall_mode or current_recall_mode()).strip().lower()
     if effective_mode == "explicit_only":
         if always:
             return SkillMatch(
-                path=skill_path, matched=True, reason="always", always=True,
+                path=skill_path, matched=True, reason="always",
+                always=True, step_declared=in_step,
+            )
+        if in_step:
+            return SkillMatch(
+                path=skill_path, matched=True, reason="step",
+                always=False, step_declared=True,
             )
         return SkillMatch(path=skill_path, matched=False, reason="explicit-only")
 
@@ -401,14 +456,16 @@ def score_skill(
                 if any(fnmatch.fnmatch(rel, fp) for rel in paths):
                     pattern_hits.append(fp)
 
-    matched = always or bool(task_hits) or bool(upstream_hits) or bool(pattern_hits)
+    matched = always or in_step or bool(task_hits) or bool(upstream_hits) or bool(pattern_hits)
     if not matched:
         return SkillMatch(path=skill_path, matched=False, reason="")
 
-    # reason 保持改造前格式（`always` / `keyword:X` / `file_pattern:X`），
+    # reason 保持改造前格式（`always` / `step` / `keyword:X` / `file_pattern:X`），
     # 既有测试与 render 出的 `auto-trigger:...` 标记依赖它。
     if always:
         reason = "always"
+    elif in_step:
+        reason = "step"
     elif task_hits or upstream_hits:
         first = (task_hits or upstream_hits)[0]
         reason = f"keyword:{first}"
@@ -420,6 +477,7 @@ def score_skill(
         matched=True,
         reason=reason,
         always=always,
+        step_declared=in_step,
         task_hits=tuple(task_hits),
         upstream_hits=tuple(upstream_hits),
         pattern_hits=tuple(pattern_hits),
@@ -481,6 +539,7 @@ def discover_role_skills_scored(
     project_code_root: Path | None = None,
     *,
     recall_mode: str | None = None,
+    step_skills: Iterable[str] | None = None,
 ) -> list[SkillMatch]:
     """扫 role_dir 下所有 *.md，返回命中的 `SkillMatch`，**按相关度降序**。
 
@@ -502,6 +561,7 @@ def discover_role_skills_scored(
             score_skill(
                 p, task_text, upstream_text, project_code_root,
                 keyword_df=df, rel_paths=rel_paths, recall_mode=recall_mode,
+                step_skills=step_skills,
             )
             for p in files
         )
@@ -717,3 +777,47 @@ def render_triggered_block(
         + "\n"
     )
     return skill_block, loaded_stems
+
+
+# 拍脑袋初值：单角色给上游的候选提示最多 5 条，避免列表过长诱导上游盲目全选，待实战校准
+_DEFAULT_CANDIDATE_HINT_LIMIT = 5
+
+
+def render_candidate_hints(
+    role_dirs: dict[str, Path],
+    task_text: str,
+    upstream_text: str = "",
+    *,
+    max_items_per_role: int = _DEFAULT_CANDIDATE_HINT_LIMIT,
+) -> str:
+    """为上游派活角色（架构师 / 技术主管）生成非强制的下游候选技能提示（Recall-Assist）。
+
+    只扫描关键词初筛并输出 `[[skill]]` 名称与命中词，**绝不加载正文，也不自动注入下游**；
+    过滤掉 `always: true`（已常驻）与 `disable-model-invocation: true` 技能。
+    无命中时返回空字符串。
+    """
+    if max_items_per_role <= 0:
+        return ""
+    lines: list[str] = []
+    for label, role_dir in role_dirs.items():
+        if not role_dir or not role_dir.is_dir():
+            continue
+        hits = discover_role_skills_scored(
+            role_dir,
+            task_text,
+            upstream_text=upstream_text,
+            recall_mode="auto",
+            step_skills=(),
+        )
+        candidates = [m for m in hits if not m.always][:max_items_per_role]
+        for m in candidates:
+            lines.append(f"- 【{label}】`[[{m.path.stem}]]`（命中：`{m.reason}`）")
+    if not lines:
+        return ""
+    return (
+        "\n**系统候选技能提示（仅供参考，不会自动加载）**：\n"
+        "以下条目仅基于任务与上游文本的关键词初筛，**请结合实际架构与任务自行判断**——"
+        "确实需要才显式写入 `[[skill]]`，无关项直接忽略，切勿盲目全选：\n"
+        + "\n".join(lines)
+        + "\n"
+    )

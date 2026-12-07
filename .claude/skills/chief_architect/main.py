@@ -115,6 +115,17 @@ def main() -> int:
         + render_required_outputs([f"10-项目/{project}/系统设计.md"])
     )
 
+    from engine.skill_trigger import render_candidate_hints
+
+    candidate_hints = render_candidate_hints(
+        {
+            "后端工程师": VAULT_ROOT / "20-知识" / "角色技能" / "se" / "后端工程师",
+            "前端工程师": VAULT_ROOT / "20-知识" / "角色技能" / "se" / "前端工程师",
+        },
+        task or "",
+        upstream_text=prd_text,
+    )
+
     task_prompt = base_prompt + (
         "**本次只输出给技术主管的任务清单**，不要重复系统设计内容，"
         "不要输出架构图或模块拓扑。\n"
@@ -124,9 +135,10 @@ def main() -> int:
         "- skill wikilink **只能从上文 §6 工程参考 skill 索引（F-技术主管 / F-后端 / F-前端 / F-架构）中挑**\n"
         "- 命名规约：`A<N>-标题` 架构师域 / `TL<N>-标题` 技术主管域 / `B<N>-标题` 后端域 / `F<N>-标题` 前端域\n"
         "- **禁止编造文件名**——不在索引里出现的 wikilink 一律不写\n"
-        "- 不确定时优先不写 wikilink（下游有 keyword 触发器兜底）\n"
-        "- 用法示例：`任务 T01 实现用户登录 API，依赖 [[B7-FastAPI共享资源async]] + [[B5-空集守卫]]`\n\n"
-        "**禁止在给技术主管文件中出现**：\n"
+        "- 不确定时对照 §6 索引显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
+        "- 用法示例：`任务 T01 实现用户登录 API，依赖 [[B07-FastAPI共享资源async]] + [[B05-空集守卫]]`\n"
+        + (candidate_hints + "\n" if candidate_hints else "\n")
+        + "**禁止在给技术主管文件中出现**：\n"
         "- 架构图（Mermaid / 文字图）\n"
         "- 数据库 Schema 详细字段列表（应在系统设计.md 中）\n"
         "- API 完整文档（仅需契约摘要即可）\n"

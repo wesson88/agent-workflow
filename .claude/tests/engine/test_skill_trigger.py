@@ -337,3 +337,105 @@ class TestExplicitOnlyRecallMode:
         # 显式传 recall_mode="auto"（供 run_manifest 预览用）仍可产出建议
         m_preview = score_skill(kw_sk, "做一次慢查询排查", recall_mode="auto")
         assert m_preview.matched is True and m_preview.reason == "keyword:慢查询排查"
+
+
+class TestStepDeclaredSkills:
+    """2026-12-07：工作流步骤级 skills 声明在 explicit_only 下直接放行、自动去重、并支持 env 透传。"""
+
+    def test_step_skill_passes_explicit_only_and_dedupes_with_always(self, tmp_path: Path, monkeypatch):
+        import json
+        from engine.skill_trigger import discover_role_skills_scored
+
+        step_sk = _write(
+            tmp_path / "B32-Python测试.md",
+            _skill_md(trigger={"always": False, "keywords": ["pytest"]}),
+        )
+        always_sk = _write(
+            tmp_path / "B05-空集守卫.md",
+            _skill_md(trigger={"always": True, "keywords": []}),
+        )
+        other_sk = _write(
+            tmp_path / "B26-异步.md",
+            _skill_md(trigger={"always": False, "keywords": ["asyncio"]}),
+        )
+        monkeypatch.setenv("AGENT_SKILL_RECALL", "explicit_only")
+        monkeypatch.setenv(
+            "AGENT_STEP_SKILLS",
+            json.dumps(["[[B32-Python测试]]", "B05-空集守卫"], ensure_ascii=False),
+        )
+
+        hits = discover_role_skills_scored(tmp_path, "使用 asyncio 写异步接口")
+        by_stem = {m.path.stem: m for m in hits}
+        assert set(by_stem.keys()) == {step_sk.stem, always_sk.stem}
+        assert other_sk.stem not in by_stem
+        assert by_stem[step_sk.stem].reason == "step"
+        assert by_stem[step_sk.stem].step_declared is True
+        # 同时在 always 和 step.skills 时去重，reason 保持 always
+        assert by_stem[always_sk.stem].reason == "always"
+        assert by_stem[always_sk.stem].always is True
+        assert by_stem[always_sk.stem].step_declared is True
+
+    def test_workflow_step_parses_skills_and_engineer_skills(self):
+        from engine.workflow import WorkflowStep
+
+        linear = WorkflowStep.from_yaml({
+            "role": "后端工程师",
+            "skills": ["[[B32-Python 测试策略与 pytest 实践]]", "B07-FastAPI共享资源async.md", "[[B32-Python 测试策略与 pytest 实践]]"],
+        })
+        assert linear.skills == ("B32-Python 测试策略与 pytest 实践", "B07-FastAPI共享资源async")
+
+        loop = WorkflowStep.from_yaml({
+            "type": "module_development_loop",
+            "manifest_path": "10-项目/{project}/模块清单.md",
+            "engineer_skills": {
+                "backend": ["[[B32-Python 测试策略与 pytest 实践]]"],
+            },
+        })
+        assert loop.engineer_skills == {"backend": ("B32-Python 测试策略与 pytest 实践",)}
+
+    def test_role_invoke_build_env_sets_and_pops_step_skills(self, monkeypatch):
+        import json
+        from engine.role_invoke import RoleInvocation, _build_env
+
+        monkeypatch.setenv("AGENT_STEP_SKILLS", '["stale"]')
+        env_empty = _build_env(RoleInvocation(role="后端工程师", task="t", project="p"))
+        assert "AGENT_STEP_SKILLS" not in env_empty
+
+        env_with = _build_env(RoleInvocation(
+            role="后端工程师", task="t", project="p",
+            step_skills=("B32-Python测试",),
+        ))
+        assert json.loads(env_with["AGENT_STEP_SKILLS"]) == ["B32-Python测试"]
+
+
+class TestUpstreamCandidateHints:
+    """2026-12-07：上游候选提示（Recall-Assist）只输出非强制候选名，过滤 always/disabled 并限条数。"""
+
+    def test_render_candidate_hints_filters_always_disabled_and_caps_limit(self, tmp_path: Path, monkeypatch):
+        from engine.skill_trigger import render_candidate_hints
+
+        _write(tmp_path / "B05-常驻.md", _skill_md(trigger={"always": True, "keywords": []}))
+        _write(
+            tmp_path / "B12-禁用.md",
+            "---\ntype: skill\ndisable-model-invocation: true\ntrigger:\n  always: false\n  keywords: [asyncio]\n---\n# B12\n",
+        )
+        _write(tmp_path / "B26-异步.md", _skill_md(trigger={"always": False, "keywords": ["asyncio"]}))
+        _write(tmp_path / "B27-队列.md", _skill_md(trigger={"always": False, "keywords": ["队列"]}))
+        _write(tmp_path / "B28-风格.md", _skill_md(trigger={"always": False, "keywords": ["ruff"]}))
+
+        # 即使当前处于 explicit_only 模式，候选提示仍能为上游产出初筛建议
+        monkeypatch.setenv("AGENT_SKILL_RECALL", "explicit_only")
+        hints = render_candidate_hints(
+            {"后端工程师": tmp_path},
+            "用 asyncio 和队列做后台任务，再用 ruff 检查",
+            max_items_per_role=2,
+        )
+        assert "系统候选技能提示（仅供参考，不会自动加载）" in hints
+        assert "B05-常驻" not in hints
+        assert "B12-禁用" not in hints
+        # 限最多 2 条
+        bullet_lines = [ln for ln in hints.splitlines() if ln.startswith("- 【后端工程师】")]
+        assert len(bullet_lines) == 2
+
+        # 无命中时返回空字符串
+        assert render_candidate_hints({"后端工程师": tmp_path}, "完全无关的文案") == ""

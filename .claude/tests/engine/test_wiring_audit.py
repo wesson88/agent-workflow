@@ -367,3 +367,52 @@ def test_strict_rejects_unregistered_role_artifact(mini_vault: Path):
     report = wiring_audit.build_wiring_report(mini_vault)
     assert report["artifacts"]["summary"]["unregistered_role_refs"] == 1
     assert wiring_audit.main(["--strict", "--format", "json"]) == 1
+
+
+def test_step_skills_strict_rejects_missing_and_reports_redundancy_and_promotion(mini_vault: Path):
+    _, wf_note, _ = _clean_mini_vault(mini_vault)
+    # mini_vault 已有 角色-架构师（se/架构师）与 20-知识/角色技能/se/后端工程师/B01-示例.md
+    # 在 se/架构师 下准备一条普通技能与一条 always 技能
+    arch_skill_dir = mini_vault / "20-知识" / "角色技能" / "se" / "架构师"
+    arch_skill_dir.mkdir(parents=True, exist_ok=True)
+    (arch_skill_dir / "A01-常驻.md").write_text(
+        "---\ntype: skill\nrole: 架构师\nskill_id: A01\ncreated: '2026-12-07'\n"
+        "trigger:\n  always: true\n  keywords: []\n---\n\n# A01\n",
+        encoding="utf-8",
+    )
+    (arch_skill_dir / "A02-步骤级.md").write_text(
+        "---\ntype: skill\nrole: 架构师\nskill_id: A02\ncreated: '2026-12-07'\n"
+        "trigger:\n  always: false\n  keywords: [测试词]\n---\n\n# A02\n",
+        encoding="utf-8",
+    )
+
+    # 1. 不存在的步骤技能 → --strict 阻断
+    wf_note.write_text(
+        "---\ntype: workflow-template\nname: 测试链\ndomain: 技术开发\nhalt_on_failure: true\n"
+        "steps:\n  - role: 架构师\n    skills:\n      - '[[A99-不存在]]'\n---\n\n# 测试链\n",
+        encoding="utf-8",
+    )
+    workflow.invalidate_cache()
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["step_skills"]["summary"]["issues"] == 1
+    assert wiring_audit.main(["--strict", "--format", "json"]) == 1
+
+    # 2. 合法步骤技能 + 与 always 冗余 + 跨 2 条工作流全覆盖触发候选升级提示（均 advisory，不阻断）
+    wf_note.write_text(
+        "---\ntype: workflow-template\nname: 测试链\ndomain: 技术开发\nhalt_on_failure: true\n"
+        "steps:\n  - role: 架构师\n    skills:\n      - '[[A01-常驻]]'\n      - '[[A02-步骤级]]'\n---\n\n# 测试链\n",
+        encoding="utf-8",
+    )
+    wf_note2 = wf_note.parent / "工作流-测试链二.md"
+    wf_note2.write_text(
+        "---\ntype: workflow-template\nname: 测试链二\ndomain: 技术开发\nhalt_on_failure: true\n"
+        "steps:\n  - role: 架构师\n    skills:\n      - '[[A02-步骤级]]'\n---\n\n# 测试链二\n",
+        encoding="utf-8",
+    )
+    workflow.invalidate_cache()
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["step_skills"]["summary"]["issues"] == 0
+    assert report["step_skills"]["summary"]["redundant_with_always"] == 1
+    assert report["step_skills"]["summary"]["promotion_candidates"] == 1
+    assert report["step_skills"]["promotion_candidates"][0]["skill"] == "A02-步骤级"
+    assert wiring_audit.main(["--strict", "--format", "json"]) == 0

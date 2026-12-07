@@ -106,8 +106,48 @@ class WorkflowStep:
     # 结构：{"by": "批判者", "max_rounds": 2, "threshold": 80}
     review: dict | None = None
 
+    # 步骤级声明技能（2026-12-07）：显式绑定到该工作流步骤的技能 stem 列表，
+    # 在 explicit_only 模式下与 always: true 同等放行，自动去重。
+    skills: tuple[str, ...] = ()
+    # module_development_loop 步骤按 engineer role（backend/frontend）绑定的步骤级技能
+    engineer_skills: dict[str, tuple[str, ...]] | None = None
+
     # 兜底未识别字段
     extras: dict = field(default_factory=dict, repr=False)
+
+    @staticmethod
+    def _normalize_skill_ref(raw: Any, ctx: str) -> str:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"{ctx} 的 skills 项必须是非空字符串：{raw!r}")
+        s = raw.strip()
+        if s.startswith("[[") and s.endswith("]]"):
+            s = s[2:-2].strip()
+            if "|" in s:
+                s = s.split("|", 1)[0].strip()
+            if "#" in s:
+                s = s.split("#", 1)[0].strip()
+        if "/" in s:
+            s = s.rsplit("/", 1)[-1].strip()
+        if s.endswith(".md"):
+            s = s[:-3].strip()
+        if not s:
+            raise ValueError(f"{ctx} 的 skills 项归一化后为空：{raw!r}")
+        return s
+
+    @classmethod
+    def _parse_skills_list(cls, raw: Any, ctx: str) -> tuple[str, ...]:
+        if raw is None:
+            return ()
+        if not isinstance(raw, list):
+            raise ValueError(f"{ctx} 的 skills 必须是 list，实际：{type(raw).__name__}")
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in raw:
+            stem = cls._normalize_skill_ref(item, ctx)
+            if stem not in seen:
+                seen.add(stem)
+                out.append(stem)
+        return tuple(out)
 
     @classmethod
     def from_yaml(cls, data: Any) -> "WorkflowStep":
@@ -137,6 +177,9 @@ class WorkflowStep:
                         f"linear step '{role}' 的 contract_overrides 必须是 dict，"
                         f"实际：{type(contract_overrides).__name__}"
                     )
+                step_skills = cls._parse_skills_list(
+                    data.get("skills"), f"linear step '{role}'",
+                )
                 return cls(
                     type="linear",
                     role=str(role),
@@ -146,6 +189,7 @@ class WorkflowStep:
                     skip_if=skip_if,
                     contract_overrides=contract_overrides,
                     review=review,
+                    skills=step_skills,
                 )
             if t == "discussion":
                 roles = tuple(str(r) for r in (data.get("roles") or data.get("participants") or ()))
@@ -213,11 +257,29 @@ class WorkflowStep:
                         f"engineer_contract_overrides 必须是 dict，实际："
                         f"{type(engineer_ovr).__name__}"
                     )
+                raw_eng_skills = data.get("engineer_skills") or None
+                engineer_skills: dict[str, tuple[str, ...]] | None = None
+                if raw_eng_skills is not None:
+                    if not isinstance(raw_eng_skills, dict):
+                        raise ValueError(
+                            f"engineer_skills 必须是 dict，实际：{type(raw_eng_skills).__name__}"
+                        )
+                    engineer_skills = {}
+                    for k, v in raw_eng_skills.items():
+                        key = str(k).strip()
+                        if key not in ("backend", "frontend"):
+                            raise ValueError(
+                                f"engineer_skills 仅支持 backend/frontend，实际：{key!r}"
+                            )
+                        engineer_skills[key] = cls._parse_skills_list(
+                            v, f"module_development_loop.engineer_skills[{key}]",
+                        )
                 return cls(
                     type="module_development_loop",
                     name=str(data.get("name") or "模块化开发循环"),
                     manifest_path=str(manifest_path),
                     engineer_contract_overrides=engineer_ovr,
+                    engineer_skills=engineer_skills,
                 )
             # 已知但未实现的类型 —— 保留数据，运行时由 build_graph 抛 NotImplementedError
             roles = tuple(str(r) for r in (data.get("roles") or ()))

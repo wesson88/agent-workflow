@@ -59,6 +59,7 @@ def make_module_development_loop_node(step: WorkflowStep, halt_on_failure: bool)
     display_name = step.name or "模块化开发循环"
     manifest_template = step.manifest_path
     engineer_overrides = step.engineer_contract_overrides
+    engineer_skills = step.engineer_skills or {}
 
     def node(state: ProjectState) -> dict:
         if state.get("halted"):
@@ -169,6 +170,7 @@ def make_module_development_loop_node(step: WorkflowStep, halt_on_failure: bool)
         return _dispatch_engineer(
             state, target, module_role, engineer_overrides,
             manifest_path, display_name, halt_on_failure,
+            step_skills=engineer_skills.get(module_role, ()),
         )
 
     node.__name__ = "node_module_development_loop"
@@ -268,6 +270,7 @@ def _dispatch_engineer(
     manifest_path: Path,
     display_name: str,
     halt_on_failure: bool,
+    step_skills: tuple[str, ...] = (),
 ) -> dict:
     """Step F：dispatch engineer（经 invoke_role 接口）+ 成功后 emit confirm_module_done。"""
     module_id = str(module["id"]).strip()
@@ -287,6 +290,7 @@ def _dispatch_engineer(
         project=state["project"],
         module_id=module_id,
         contract_overrides=engineer_overrides,
+        step_skills=step_skills,
     ))
     if result.returncode != 0:
         print(

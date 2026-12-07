@@ -699,6 +699,148 @@ def _audit_prompt_contracts(
     }
 
 
+# 拍脑袋初值：单角色常驻技能软提醒阈值（防常驻膨胀挤占预算），待实战数据校准
+_ALWAYS_BLOAT_SOFT_LIMIT = 4
+
+
+def _role_skill_dir_for_audit(role: role_loader.Role, vault_root: Path) -> Path | None:
+    genes_root = vault_root / "00-系统" / "角色基因"
+    try:
+        seg = role.note_path.resolve().parent.relative_to(genes_root.resolve())
+    except ValueError:
+        return None
+    sdir = vault_root / "20-知识" / "角色技能" / seg / role.name
+    return sdir if sdir.is_dir() else None
+
+
+def _audit_step_skills(
+    roles: list[role_loader.Role],
+    roles_by_alias: dict[str, role_loader.Role],
+    loaded_workflows: list[workflow.WorkflowTemplate],
+    vault_root: Path,
+) -> dict[str, Any]:
+    """审计工作流步骤级 skills 声明，并输出常驻/步骤双向升降级信号（advisory）。"""
+    issues: list[dict[str, str]] = []
+    redundant_with_always: list[dict[str, str]] = []
+    # (role_name, skill_stem) -> set of workflow names declaring it in step.skills
+    step_decl_wfs: dict[tuple[str, str], set[str]] = {}
+    # role_name -> set of workflow names where this role executes (linear or module_dev_loop)
+    role_exec_wfs: dict[str, set[str]] = {}
+
+    # 预扫每个角色的技能目录，缓存 always 集与禁用集
+    role_skill_meta: dict[str, dict[str, dict[str, bool]]] = {}
+    always_bloat_warnings: list[dict[str, Any]] = []
+    for role in roles:
+        sdir = _role_skill_dir_for_audit(role, vault_root)
+        meta: dict[str, dict[str, bool]] = {}
+        always_stems: list[str] = []
+        if sdir is not None:
+            for note in sorted(sdir.glob("*.md")):
+                if note.name.startswith((".", "_")):
+                    continue
+                try:
+                    raw = note.read_text(encoding="utf-8")
+                    fm, body = split_frontmatter(raw)
+                except (OSError, ValueError):
+                    continue
+                trigger = fm.get("trigger") if isinstance(fm, dict) else None
+                is_always = isinstance(trigger, dict) and trigger.get("always") is True
+                disabled = skill_trigger.is_auto_invocation_disabled(fm, body)
+                meta[note.stem] = {"always": is_always, "disabled": disabled}
+                if is_always:
+                    always_stems.append(note.stem)
+        role_skill_meta[role.name] = meta
+        if len(always_stems) > _ALWAYS_BLOAT_SOFT_LIMIT:
+            always_bloat_warnings.append({
+                "role": role.name,
+                "count": len(always_stems),
+                "soft_limit": _ALWAYS_BLOAT_SOFT_LIMIT,
+                "skills": always_stems,
+            })
+
+    def _check_binding(wf_name: str, step_idx: int, role_alias: str, skills_tuple: tuple[str, ...]) -> None:
+        role_obj = roles_by_alias.get(role_alias)
+        if role_obj is None:
+            if skills_tuple:
+                issues.append({
+                    "workflow": wf_name,
+                    "step": str(step_idx),
+                    "role": role_alias,
+                    "skill": ", ".join(skills_tuple),
+                    "reason": f"未知角色 '{role_alias}'，无法校验步骤级 skills",
+                })
+            return
+        role_exec_wfs.setdefault(role_obj.name, set()).add(wf_name)
+        meta = role_skill_meta.get(role_obj.name, {})
+        for stem in skills_tuple:
+            info = meta.get(stem)
+            if info is None:
+                issues.append({
+                    "workflow": wf_name,
+                    "step": str(step_idx),
+                    "role": role_obj.name,
+                    "skill": stem,
+                    "reason": f"角色 '{role_obj.name}' 技能目录下不存在 '{stem}.md'",
+                })
+                continue
+            if info["disabled"]:
+                issues.append({
+                    "workflow": wf_name,
+                    "step": str(step_idx),
+                    "role": role_obj.name,
+                    "skill": stem,
+                    "reason": f"技能 '{stem}' 声明禁止自动调用，不得绑定为步骤默认技能",
+                })
+                continue
+            if info["always"]:
+                redundant_with_always.append({
+                    "workflow": wf_name,
+                    "step": str(step_idx),
+                    "role": role_obj.name,
+                    "skill": stem,
+                })
+            step_decl_wfs.setdefault((role_obj.name, stem), set()).add(wf_name)
+
+    total_declared = 0
+    for wf in loaded_workflows:
+        for idx, step in enumerate(wf.steps, start=1):
+            if step.type == "linear" and step.role:
+                total_declared += len(step.skills)
+                _check_binding(wf.name, idx, step.role, step.skills)
+            elif step.type == "module_development_loop":
+                eng_skills = step.engineer_skills or {}
+                for eng_key, role_alias in (("backend", "dev_backend"), ("frontend", "dev_frontend")):
+                    sks = eng_skills.get(eng_key, ())
+                    total_declared += len(sks)
+                    _check_binding(wf.name, idx, role_alias, sks)
+
+    promotion_candidates: list[dict[str, Any]] = []
+    for (rname, stem), wfs in sorted(step_decl_wfs.items()):
+        if role_skill_meta.get(rname, {}).get(stem, {}).get("always"):
+            continue
+        all_wfs = role_exec_wfs.get(rname, set())
+        if len(wfs) >= 2 and all_wfs and wfs >= all_wfs:
+            promotion_candidates.append({
+                "role": rname,
+                "skill": stem,
+                "workflows": sorted(wfs),
+            })
+
+    return {
+        "summary": {
+            "total_declared": total_declared,
+            "issues": len(issues),
+            "redundant_with_always": len(redundant_with_always),
+            "promotion_candidates": len(promotion_candidates),
+            "always_bloat_warnings": len(always_bloat_warnings),
+        },
+        "issues": issues,
+        "redundant_with_always": redundant_with_always,
+        "promotion_candidates": promotion_candidates,
+        "always_bloat_warnings": always_bloat_warnings,
+    }
+
+
 def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
     """Build a read-only wiring report from the vault and engine loaders."""
     root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
@@ -724,6 +866,7 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
         "doc_gates": _audit_doc_gates(root),
         "provider_alignment": _audit_provider_alignment(roles),
         "prompt_contracts": _audit_prompt_contracts(roles, root),
+        "step_skills": _audit_step_skills(roles, roles_by_alias, loaded_workflows, root),
         "source_coverage": _audit_source_coverage(
             root, roles, loaded_workflows, rules, skills, artifacts,
         ),
@@ -870,6 +1013,38 @@ def render_text_report(report: dict[str, Any]) -> str:
     if pc["unregistered_subprocess_roles"]:
         lines.append(f"  ℹ️ 未登记契约的有产物 subprocess 角色（advisory）：{', '.join(pc['unregistered_subprocess_roles'])}")
 
+    sts = report.get("step_skills") or {
+        "summary": {
+            "total_declared": 0, "issues": 0, "redundant_with_always": 0,
+            "promotion_candidates": 0, "always_bloat_warnings": 0,
+        },
+        "issues": [], "redundant_with_always": [],
+        "promotion_candidates": [], "always_bloat_warnings": [],
+    }
+    stss = sts["summary"]
+    lines.append(
+        f"\n[8] 步骤级技能声明与升降级提示（已声明 {stss['total_declared']} 项，错误 {stss['issues']} 项"
+        f"，冗余 {stss['redundant_with_always']} / 候选升级 {stss['promotion_candidates']} / 常驻膨胀提醒 {stss['always_bloat_warnings']}）"
+    )
+    if sts["issues"]:
+        lines.append("  ❌ 步骤级 skills 声明非法（--strict 拦截）：")
+        for item in sts["issues"]:
+            lines.append(f"      - {item['workflow']} #{item['step']} {item['role']} [{item['skill']}]: {item['reason']}")
+    else:
+        lines.append("  ✅ 全部步骤级 skills 声明均可解析且无策略冲突。")
+    for item in sts["redundant_with_always"]:
+        lines.append(
+            f"  ℹ️ 冗余声明（advisory）：{item['workflow']} #{item['step']} {item['role']} [{item['skill']}] 已标 always: true，可清理步骤重复声明"
+        )
+    for item in sts["promotion_candidates"]:
+        lines.append(
+            f"  ℹ️ 候选升级常驻（advisory）：{item['role']} [{item['skill']}] 已覆盖全部 {len(item['workflows'])} 条工作流（{', '.join(item['workflows'])}），可评估是否通过跨工作流反例测试后升为 always: true"
+        )
+    for item in sts["always_bloat_warnings"]:
+        lines.append(
+            f"  ⚠️ 常驻膨胀提醒（advisory）：{item['role']} 当前 always={item['count']} > 软上限 {item['soft_limit']}（拍脑袋初值），建议评估将部分技能降级至 step.skills"
+        )
+
     return "\n".join(lines)
 
 
@@ -921,6 +1096,9 @@ def strict_violations(
     pc_issues = (report.get("prompt_contracts") or {}).get("summary", {}).get("issues", 0)
     if pc_issues > 0:
         violations.append(f"硬编码输出契约缺校验器({pc_issues})")
+    st_issues = (report.get("step_skills") or {}).get("summary", {}).get("issues", 0)
+    if st_issues > 0:
+        violations.append(f"步骤级 skills 声明非法({st_issues})")
     return violations
 
 

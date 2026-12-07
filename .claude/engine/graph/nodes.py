@@ -293,6 +293,7 @@ def make_role_node(
     domain: str | None = None,
     role_occurrence: int | None = None,
     review: dict | None = None,
+    step_skills: tuple[str, ...] = (),
 ):
     """工厂函数：返回一个 LangGraph node 函数。
     role_name 是 vault 角色 frontmatter 的 role 字段（中文名）。
@@ -357,6 +358,7 @@ def make_role_node(
             project=state["project"],
             contract_overrides=contract_overrides,
             domain=domain,
+            step_skills=step_skills,
             extra_env=(
                 {"AGENT_ROLE_OCCURRENCE": str(role_occurrence)}
                 if role_occurrence else {}

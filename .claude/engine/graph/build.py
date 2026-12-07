@@ -139,6 +139,7 @@ def _make_node_for_step(
             domain=domain,
             role_occurrence=role_occurrence,
             review=step.review,
+            step_skills=step.skills,
         )
     if step.type == "discussion":
         return make_discussion_node(step, halt_on_failure, domain=domain)

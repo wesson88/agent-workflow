@@ -49,6 +49,7 @@ class RoleInvocation:
     round: int | None = None                 # brainstorm 轮次（原 CLI --round）
     domain: str | None = None                # workflow 声明域 → 域 adapter 注入
                                              # （第 4 步；当前仅 in_process 消费）
+    step_skills: tuple[str, ...] = ()        # workflow 步骤级声明技能（env AGENT_STEP_SKILLS）
     extra_env: dict[str, str] = field(default_factory=dict)  # 逃生口
 
 
@@ -140,6 +141,12 @@ def _build_env(inv: RoleInvocation) -> dict:
         )
     else:
         env.pop("AGENT_CONTRACT_OVERRIDES", None)
+    if inv.step_skills:
+        env["AGENT_STEP_SKILLS"] = json.dumps(
+            list(inv.step_skills), ensure_ascii=False
+        )
+    else:
+        env.pop("AGENT_STEP_SKILLS", None)
     if inv.extra_env:
         env.update(inv.extra_env)
     return env
@@ -203,6 +210,13 @@ def invoke_role(
 
     if mode == "in_process":
         from .role_runner import run_role
+        prev_step_skills = os.environ.get("AGENT_STEP_SKILLS")
+        if inv.step_skills:
+            os.environ["AGENT_STEP_SKILLS"] = json.dumps(
+                list(inv.step_skills), ensure_ascii=False
+            )
+        else:
+            os.environ.pop("AGENT_STEP_SKILLS", None)
         try:
             result = run_role(
                 inv.role, inv.task, inv.project,
@@ -214,6 +228,11 @@ def invoke_role(
                 elapsed_s=time.monotonic() - t0,
                 error=f"role_runner 异常：{e}",
             )
+        finally:
+            if prev_step_skills is None:
+                os.environ.pop("AGENT_STEP_SKILLS", None)
+            else:
+                os.environ["AGENT_STEP_SKILLS"] = prev_step_skills
         rc, status, error = result.returncode, result.status, result.error
         outputs = result.outputs
     else:

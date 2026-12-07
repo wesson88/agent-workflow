@@ -104,13 +104,24 @@ def _blocking_lints_for_role(
     return out
 
 
+def _always_skills_for_role(role: role_loader.Role, vault_root: Path) -> list[str]:
+    """列出该角色技能目录下 trigger.always: true 的技能 stem。"""
+    sdir = _role_skill_dir(role, vault_root)
+    if sdir is None:
+        return []
+    hits = skill_trigger.discover_role_skills_scored(
+        sdir, "", upstream_text="", recall_mode="explicit_only", step_skills=(),
+    )
+    return [m.path.stem for m in hits if m.always]
+
+
 def _preview_task_skills(role: role_loader.Role, task: str, vault_root: Path) -> list[dict[str, str]]:
     """仅基于当前 --task 的开跑前技能召回预览（始终按 auto 计算建议，不代表 explicit_only 下会自动注入）。"""
     sdir = _role_skill_dir(role, vault_root)
     if sdir is None:
         return []
     hits = skill_trigger.discover_role_skills_scored(
-        sdir, task, upstream_text="", recall_mode="auto",
+        sdir, task, upstream_text="", recall_mode="auto", step_skills=(),
     )
     return [{"skill": m.path.stem, "reason": m.reason} for m in hits]
 
@@ -252,6 +263,10 @@ def build_run_manifest(
             item["blocking_produce_lints_static"] = (
                 _blocking_lints_for_role(role_obj, registry) if role_obj else []
             )
+            item["always_skills_static"] = (
+                _always_skills_for_role(role_obj, vroot) if role_obj else []
+            )
+            item["step_skills_static"] = list(step.skills)
             item["task_only_skill_preview"] = (
                 _preview_task_skills(role_obj, task, vroot) if role_obj else []
             )
@@ -259,6 +274,10 @@ def build_run_manifest(
             item["name"] = step.name or step.gate or step.type
             if step.roles:
                 item["roles"] = list(step.roles)
+            if step.engineer_skills:
+                item["engineer_skills_static"] = {
+                    k: list(v) for k, v in step.engineer_skills.items()
+                }
         steps_snapshot.append(item)
 
     block_reasons: list[str] = []
@@ -314,7 +333,7 @@ def render_manifest_text(manifest: dict[str, Any]) -> str:
     lines.append(f"Engine SHA        : {manifest['engine_sha'] or '(unknown)'} [{e_dirty}]")
     lines.append(f"artifact_check    : {manifest['artifact_check_mode']}")
     sr = manifest.get("skill_recall_mode", "auto")
-    sr_note = "（关键词仅作预览建议，仅 always:true 与显式 [[...]] 进载荷）" if sr == "explicit_only" else "（允许关键词/文件模式自动召回）"
+    sr_note = "（关键词仅作预览建议，仅 always:true、step.skills 与显式 [[...]] 进载荷）" if sr == "explicit_only" else "（允许关键词/文件模式自动召回）"
     lines.append(f"skill_recall      : {sr} {sr_note}")
 
     la = manifest["local_wiring_audit"]
@@ -350,6 +369,17 @@ def render_manifest_text(manifest: dict[str, Any]) -> str:
         if "rule_refs_static" in st:
             rules = ", ".join(st["rule_refs_static"]) if st["rule_refs_static"] else "无"
             lines.append(f"      rule_refs     : {rules}")
+        if st.get("always_skills_static"):
+            lines.append(f"      always 技能   : {', '.join(st['always_skills_static'])}")
+        if st.get("step_skills_static"):
+            lines.append(f"      step 技能     : {', '.join(st['step_skills_static'])}")
+        if st.get("engineer_skills_static"):
+            parts = [
+                f"{k}=[{', '.join(v)}]"
+                for k, v in st["engineer_skills_static"].items() if v
+            ]
+            if parts:
+                lines.append(f"      engineer 技能 : {'; '.join(parts)}")
         if "task_only_skill_preview" in st:
             sks = st["task_only_skill_preview"]
             sk_txt = ", ".join(f"{x['skill']}({x['reason']})" for x in sks) if sks else "无"
