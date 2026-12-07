@@ -236,6 +236,8 @@ class WorkflowTemplate:
     note_path: Path
     body: str = field(repr=False)
     frontmatter: dict = field(repr=False)
+    # 技能召回模式（2026-12-07）：auto（默认，关键词/文件模式可自动召回）| explicit_only（仅 always: true 与显式 [[...]] 注入，关键词仅作 run_manifest 预览）
+    skill_recall: str = "auto"
 
     # linear_role_names() 已删除（2026-07-18 评审）：Phase 3a 遗物，全仓无调用者，
     # 且"非 linear 抛 NotImplementedError"语义与 build_graph 冲突，留着误导。
@@ -254,6 +256,12 @@ def _build_template(note_path: Path) -> WorkflowTemplate:
     if not isinstance(raw_steps, list):
         raise ValueError(f"{note_path} 的 steps 必须是 list，实际：{type(raw_steps).__name__}")
     steps = tuple(WorkflowStep.from_yaml(s) for s in raw_steps)
+    raw_recall = fm.get("skill_recall", "auto")
+    skill_recall = str(raw_recall).strip().lower() if raw_recall is not None else "auto"
+    if skill_recall not in ("auto", "explicit_only"):
+        raise ValueError(
+            f"{note_path.name}: skill_recall='{raw_recall}' 非法（允许 auto / explicit_only）"
+        )
     return WorkflowTemplate(
         name=str(name),
         description=str(fm.get("description", "")),
@@ -263,6 +271,7 @@ def _build_template(note_path: Path) -> WorkflowTemplate:
         note_path=note_path,
         body=body,
         frontmatter=fm,
+        skill_recall=skill_recall,
     )
 
 

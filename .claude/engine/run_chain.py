@@ -203,7 +203,16 @@ def main() -> int:
         dirty_before = None
         print(f"⚠️ 取 vault 脏路径快照失败，本轮跑完将跳过 git 同步：{e}")
 
-    final_state = graph.invoke(initial_state)
+    # 按工作流声明设置技能召回模式（贯通所有 in_process 节点与 subprocess 子进程）
+    prev_recall = os.environ.get("AGENT_SKILL_RECALL")
+    os.environ["AGENT_SKILL_RECALL"] = template.skill_recall
+    try:
+        final_state = graph.invoke(initial_state)
+    finally:
+        if prev_recall is None:
+            os.environ.pop("AGENT_SKILL_RECALL", None)
+        else:
+            os.environ["AGENT_SKILL_RECALL"] = prev_recall
 
     succeeded = final_state.get("succeeded", [])
     failed = final_state.get("failed", [])

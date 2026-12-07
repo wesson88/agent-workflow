@@ -310,3 +310,30 @@ class TestAsciiWholeWordDefault:
         )
         matched, reason = match_skill(sk, "请帮我做一次数据库慢查询排查方案")
         assert matched is True and reason == "keyword:慢查询排查"
+
+
+class TestExplicitOnlyRecallMode:
+    """2026-12-07：explicit_only 模式下关掉自由文本关键词/文件模式自动召回，仅放行 always: true。"""
+
+    def test_explicit_only_blocks_keyword_and_pattern_but_keeps_always(self, tmp_path: Path, monkeypatch):
+        from engine.skill_trigger import score_skill
+
+        kw_sk = _write(
+            tmp_path / "B01.md",
+            _skill_md(trigger={"always": False, "keywords": ["慢查询排查"], "file_patterns": ["*.py"]}),
+        )
+        always_sk = _write(
+            tmp_path / "B05.md",
+            _skill_md(trigger={"always": True, "keywords": []}),
+        )
+        monkeypatch.setenv("AGENT_SKILL_RECALL", "explicit_only")
+
+        m_kw = score_skill(kw_sk, "做一次慢查询排查")
+        assert m_kw.matched is False and m_kw.reason == "explicit-only"
+
+        m_always = score_skill(always_sk, "任意任务")
+        assert m_always.matched is True and m_always.reason == "always"
+
+        # 显式传 recall_mode="auto"（供 run_manifest 预览用）仍可产出建议
+        m_preview = score_skill(kw_sk, "做一次慢查询排查", recall_mode="auto")
+        assert m_preview.matched is True and m_preview.reason == "keyword:慢查询排查"

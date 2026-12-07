@@ -53,6 +53,7 @@ files + 项目代码自动召回。
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import sys
 from collections import Counter
@@ -101,6 +102,16 @@ _DISABLE_AUTO_RE = re.compile(
     r"disable-model-invocation\s*[:：]\s*true|禁止(?:模型)?自动调用|禁用模型主动调用",
     re.IGNORECASE,
 )
+
+
+_SKILL_RECALL_ENV = "AGENT_SKILL_RECALL"
+_VALID_RECALL_MODES = ("auto", "explicit_only")
+
+
+def current_recall_mode() -> str:
+    """运行期读取技能召回模式：auto（默认）| explicit_only（仅放行 always: true，禁用关键词/文件模式自动召回）。"""
+    raw = os.environ.get(_SKILL_RECALL_ENV, "auto").strip().lower()
+    return raw if raw in _VALID_RECALL_MODES else "auto"
 
 
 def is_auto_invocation_disabled(fm: dict | None, body: str = "") -> bool:
@@ -317,6 +328,7 @@ def score_skill(
     keyword_df: Counter | None = None,
     rel_paths: list[str] | None = None,
     whole_word: bool = True,
+    recall_mode: str | None = None,
 ) -> SkillMatch:
     """评估单个 skill 的触发与相关度，**不短路**（改造前首个命中即 return）。
 
@@ -342,6 +354,13 @@ def score_skill(
         return SkillMatch(path=skill_path, matched=False, reason="no-trigger")
 
     always = trigger.get("always") is True
+    effective_mode = (recall_mode or current_recall_mode()).strip().lower()
+    if effective_mode == "explicit_only":
+        if always:
+            return SkillMatch(
+                path=skill_path, matched=True, reason="always", always=True,
+            )
+        return SkillMatch(path=skill_path, matched=False, reason="explicit-only")
 
     # ── keyword：task_text 与 upstream_text 分开统计（前者更代表"现在要干什么"）
     task_low = (task_text or "").lower()
@@ -460,6 +479,8 @@ def discover_role_skills_scored(
     task_text: str,
     upstream_text: str = "",
     project_code_root: Path | None = None,
+    *,
+    recall_mode: str | None = None,
 ) -> list[SkillMatch]:
     """扫 role_dir 下所有 *.md，返回命中的 `SkillMatch`，**按相关度降序**。
 
@@ -480,7 +501,7 @@ def discover_role_skills_scored(
         m for m in (
             score_skill(
                 p, task_text, upstream_text, project_code_root,
-                keyword_df=df, rel_paths=rel_paths,
+                keyword_df=df, rel_paths=rel_paths, recall_mode=recall_mode,
             )
             for p in files
         )

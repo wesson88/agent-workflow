@@ -105,11 +105,13 @@ def _blocking_lints_for_role(
 
 
 def _preview_task_skills(role: role_loader.Role, task: str, vault_root: Path) -> list[dict[str, str]]:
-    """仅基于当前 --task 的开跑前技能召回预览（不含上游产物、显式 wikilink 与预算截断）。"""
+    """仅基于当前 --task 的开跑前技能召回预览（始终按 auto 计算建议，不代表 explicit_only 下会自动注入）。"""
     sdir = _role_skill_dir(role, vault_root)
     if sdir is None:
         return []
-    hits = skill_trigger.discover_role_skills_scored(sdir, task, upstream_text="")
+    hits = skill_trigger.discover_role_skills_scored(
+        sdir, task, upstream_text="", recall_mode="auto",
+    )
     return [{"skill": m.path.stem, "reason": m.reason} for m in hits]
 
 
@@ -284,6 +286,7 @@ def build_run_manifest(
         "engine_dirty": engine_git.get("dirty"),
         "engine_dirty_count": engine_git.get("dirty_count", 0),
         "artifact_check_mode": check_mode,
+        "skill_recall_mode": template.skill_recall,
         "local_wiring_audit": local_audit,
         "remote_audit": remote_audit,
         "allowed_to_run": len(block_reasons) == 0,
@@ -310,6 +313,9 @@ def render_manifest_text(manifest: dict[str, Any]) -> str:
     lines.append(f"Vault SHA         : {manifest['vault_sha'] or '(unknown)'} [{v_dirty}]")
     lines.append(f"Engine SHA        : {manifest['engine_sha'] or '(unknown)'} [{e_dirty}]")
     lines.append(f"artifact_check    : {manifest['artifact_check_mode']}")
+    sr = manifest.get("skill_recall_mode", "auto")
+    sr_note = "（关键词仅作预览建议，仅 always:true 与显式 [[...]] 进载荷）" if sr == "explicit_only" else "（允许关键词/文件模式自动召回）"
+    lines.append(f"skill_recall      : {sr} {sr_note}")
 
     la = manifest["local_wiring_audit"]
     if la["skipped"]:
