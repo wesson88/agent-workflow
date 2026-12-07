@@ -107,6 +107,10 @@ def _slice_steps(
     return out
 
 
+# 供 run_manifest 等调用方复用，避免平行实现两套步骤切片逻辑
+slice_steps = _slice_steps
+
+
 # 模板 domain → 域 adapter 目录名归一化：工作流模板 frontmatter 沿用中文域名
 # （"技术开发"，与角色基因 domain 字段同口径），而域 adapter 路径是
 # `00-系统/规则/{se,music}/{角色}-视角.md`——引擎侧映射，不改模板/角色声明。

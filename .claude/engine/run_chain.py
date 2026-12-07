@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from engine.config import PROJECT_NAME
 from engine.git_sync import changed_since, dirty_paths, sync_after_run
 from engine.human_gate import list_gates as list_human_gates
+from engine.run_manifest import build_run_manifest, record_manifest, render_manifest_text
 from engine.workflow import load_workflow, list_workflows
 from engine.graph import build_graph
 
@@ -69,6 +70,22 @@ def parse_chain_args() -> argparse.Namespace:
     parser.add_argument(
         "--list-workflows", action="store_true",
         help="列出 vault 中所有可用的工作流模板后退出",
+    )
+    parser.add_argument(
+        "--dry-run-manifest", action="store_true",
+        help="不调 LLM、不写业务产物，运行预检并打印本轮静态运行清单后退出（预检失败返回非零码）",
+    )
+    parser.add_argument(
+        "--skip-wiring-audit", action="store_true",
+        help="仅跳过开跑前本地接线预检（不取消 --require-remote-audit；会如实记入运行清单）",
+    )
+    parser.add_argument(
+        "--require-remote-audit", action="store_true",
+        help="要求 vault 工作区干净且当前 HEAD SHA 通过远端可信 agent/wiring-audit 核验",
+    )
+    parser.add_argument(
+        "--vault-repo", default=None,
+        help="配合 --require-remote-audit 指定 vault 的 GitHub owner/repo（缺省从 origin 推导）",
     )
     return parser.parse_args()
 
@@ -129,6 +146,30 @@ def main() -> int:
         template = load_workflow(args.workflow)
     except KeyError as e:
         raise SystemExit(f"❌ {e}")
+
+    # 构建并记录单次运行静态清单 + 两级开跑预检（拒跑前先刷盘 audit.jsonl）
+    try:
+        manifest = build_run_manifest(
+            template,
+            project=project,
+            task=args.task,
+            start_from=args.start_from,
+            end_at=args.end_at,
+            skip_wiring_audit=args.skip_wiring_audit,
+            require_remote_audit=args.require_remote_audit,
+            vault_repo=args.vault_repo,
+            dry_run=args.dry_run_manifest,
+        )
+    except ValueError as e:
+        raise SystemExit(f"❌ {e}")
+
+    record_manifest(manifest)
+    print(render_manifest_text(manifest))
+
+    if not manifest["allowed_to_run"]:
+        return 1
+    if args.dry_run_manifest:
+        return 0
 
     # 构建 LangGraph
     try:

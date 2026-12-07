@@ -682,6 +682,44 @@ def write_snapshot(report: dict[str, Any], vault_root: Path | None = None) -> Pa
     return target
 
 
+def strict_violations(
+    report: dict[str, Any],
+    *,
+    allow_non_fail_artifact_check: bool = False,
+) -> list[str]:
+    """返回 --strict 口径下的违规项列表（空列表表示通过）。
+
+    `allow_non_fail_artifact_check=True` 供 run_chain 本地开跑预检复用：
+    允许用户显式设 AGENT_ARTIFACT_CHECK=warn/off 放宽产物闸（写入运行清单留痕），
+    其余接线违规一律拦截。
+    """
+    violations: list[str] = []
+    if report["skills"]["summary"]["policy_conflicts"] > 0:
+        violations.append(f"技能禁用策略冲突({report['skills']['summary']['policy_conflicts']})")
+    if report["rules"]["summary"]["applies_to_gaps"]:
+        violations.append(f"规则 applies_to 缺挂({len(report['rules']['summary']['applies_to_gaps'])})")
+    if report["artifacts"]["summary"]["unregistered_lints"] > 0:
+        violations.append(f"未注册产物 lint({report['artifacts']['summary']['unregistered_lints']})")
+    if report["artifacts"]["summary"]["unregistered_role_refs"] > 0:
+        violations.append(f"角色引用未注册产物({report['artifacts']['summary']['unregistered_role_refs']})")
+    if report["doc_gates"]["summary"]["unlabeled"] > 0:
+        violations.append(f"工作流正文裸写门禁({report['doc_gates']['summary']['unlabeled']})")
+    if report["rules"]["summary"]["unresolved_refs"]:
+        violations.append(f"无效 rule_refs 锚点({len(report['rules']['summary']['unresolved_refs'])})")
+    if report["doc_gates"]["summary"]["invalid_registered_ref"] > 0:
+        violations.append(f"无效正文已登记门禁引用({report['doc_gates']['summary']['invalid_registered_ref']})")
+    if report["artifacts"]["summary"].get("error"):
+        violations.append(f"产物注册表加载失败({report['artifacts']['summary']['error']})")
+    if not allow_non_fail_artifact_check and report["artifact_check_mode"] != "fail":
+        violations.append(f"artifact_check 非 fail({report['artifact_check_mode']})")
+    missing_core = _empty_core_sources(report)
+    if missing_core:
+        violations.append(f"核心接线来源为空({', '.join(missing_core)})")
+    if report["source_coverage"]["skipped"]:
+        violations.append(f"存在跳过/解析失败的接线源文件({len(report['source_coverage']['skipped'])})")
+    return violations
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -711,22 +749,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(render_text_report(report))
 
-    if args.strict:
-        has_conflict = report["skills"]["summary"]["policy_conflicts"] > 0
-        has_rule_gap = bool(report["rules"]["summary"]["applies_to_gaps"])
-        has_unreg_lint = report["artifacts"]["summary"]["unregistered_lints"] > 0
-        has_unreg_role_artifact = report["artifacts"]["summary"]["unregistered_role_refs"] > 0
-        has_unlabeled_gate = report["doc_gates"]["summary"]["unlabeled"] > 0
-        has_bad_ref = bool(report["rules"]["summary"]["unresolved_refs"])
-        has_bad_gate_ref = report["doc_gates"]["summary"]["invalid_registered_ref"] > 0
-        has_registry_error = bool(report["artifacts"]["summary"].get("error"))
-        inactive_artifact_gate = report["artifact_check_mode"] != "fail"
-        missing_core_source = bool(_empty_core_sources(report))
-        skipped_source = bool(report["source_coverage"]["skipped"])
-        if (has_conflict or has_rule_gap or has_unreg_lint or has_unreg_role_artifact or has_unlabeled_gate
-                or has_bad_ref or has_bad_gate_ref or has_registry_error
-                or inactive_artifact_gate or missing_core_source or skipped_source):
-            return 1
+    if args.strict and strict_violations(report):
+        return 1
     return 0
 
 
