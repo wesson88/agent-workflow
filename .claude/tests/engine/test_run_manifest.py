@@ -49,8 +49,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(artifact_check, "VAULT_ROOT", vault)
     monkeypatch.setattr(audit, "PROJECT_ROOT", engine_dir)
     monkeypatch.setattr("engine.obsidian_io.VAULT_ROOT", vault)
-    from engine import wikilink
+    from engine import wikilink, wiring_audit
     monkeypatch.setattr(wikilink, "VAULT_ROOT", vault)
+    monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", tmp_path / "empty_contracts.yaml")
     role_loader.invalidate_cache()
     artifact_registry.invalidate_cache()
     workflow.invalidate_cache()

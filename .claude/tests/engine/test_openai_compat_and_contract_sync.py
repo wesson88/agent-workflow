@@ -201,3 +201,28 @@ class TestMusicDirectorContractAlignment:
         )
         res = module.validate_prompt_lyrics(str(sample))
         assert res.get("valid") is True, res
+
+    def test_all_registered_prompt_contract_samples_pass_real_lint(self, tmp_path: Path, monkeypatch):
+        """数据驱动：遍历 prompt_contracts.yaml 所有登记条目，用真实注册 lint 验通样例。"""
+        from engine import artifact_check, wiring_audit
+
+        contracts = wiring_audit.load_prompt_contracts()
+        assert contracts, "prompt_contracts.yaml 至少应有 1 条契约登记"
+        monkeypatch.setattr(
+            "engine.music_policy_bridge.resolve_project_music_policy",
+            lambda proj: {"values": {"style_hard_chars": {"value": 1000}}},
+        )
+        checked = 0
+        for entry in contracts:
+            sample_text = entry.get("sample_content")
+            lint_name = entry.get("expected_lint")
+            if not sample_text or not lint_name:
+                continue
+            fn = artifact_check._LINTS.get(lint_name)
+            assert fn is not None, f"契约 lint '{lint_name}' 未在 _LINTS 注册"
+            sample_path = tmp_path / f"{entry['artifact']}.md"
+            sample_path.write_text(sample_text, encoding="utf-8")
+            issues = fn(sample_text, project="contract-test", path=sample_path)
+            assert issues == [], f"{entry['role']}/{entry['artifact']} 契约样例未通过 {lint_name}：{issues}"
+            checked += 1
+        assert checked >= 1

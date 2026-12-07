@@ -1,0 +1,51 @@
+# .claude/engine/prompt_contracts.yaml
+# 引擎内硬编码输出结构的契约登记表（用于 wiring_audit 与跨仓样例回归）
+#
+# 设计原则：不做脆弱的自然语言提示词静态解析，只做「有契约必须挂校验器」的确定性核对
+# + 用真实 vault lint 跑样例回归。凡在 .claude/skills/*/main.py 硬编码输出结构且对应
+# vault 产物契约的角色，须在此登记。
+#
+# 字段说明（封闭集合）：
+# - role            : 角色中文名（须在 vault 角色基因存在）
+# - skill_dir       : 对应 .claude/skills/<dir>/main.py（须存在）
+# - artifact        : 对应 vault 产物注册表条目名（须已注册）
+# - expected_lint   : 期望注册表挂接的 lint 名（须与注册表一致且在 artifact_check._LINTS 已注册）
+# - require_blocking: 是否要求注册表声明 lint_blocking: true（默认 true）
+# - validator_script: 可选，vault 侧校验脚本相对路径（存在性核验）
+# - sample_content  : 可选，符合本引擎硬编码输出结构的最小样例，供测试调用真实校验器回归
+
+contracts:
+  - role: 音乐总监
+    skill_dir: music_director
+    artifact: final-Suno-prompt
+    expected_lint: music_final_suno_prompt
+    require_blocking: true
+    validator_script: 00-系统/可执行技能/lyrics-audit/scripts/lyrics_audit.py
+    sample_content: |
+      # final-Suno-prompt
+
+      ## 1. 使用指引
+      - 模型：v6
+
+      ## 2. Style
+      ```
+      Warm indie folk ballad, acoustic guitar, intimate male vocal, 84 BPM
+      ```
+
+      ### Exclude Styles
+      ```
+      hard rock, metal, screeching synth
+      ```
+
+      ## 3. Lyrics
+      ```
+      [Intro - acoustic guitar only, no vocals]
+
+      [Verse 1]
+      风吹过山坡的树梢
+
+      [Chorus]
+      我们在光里慢慢奔跑
+
+      [Outro - fade out, no vocals]
+      ```

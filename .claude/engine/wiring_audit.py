@@ -38,6 +38,7 @@ else:
 
 _SKILL_SUBDIR = ("20-知识", "角色技能")
 _SNAPSHOT_REL = Path("00-系统") / ".runtime-state" / "wiring-snapshot.json"
+_PROMPT_CONTRACTS_PATH = Path(__file__).resolve().parent / "prompt_contracts.yaml"
 _DOC_GATE_RE = re.compile(r"硬闸门|判本步失败|必须跑|必跑|硬拦截")
 _GATE_TAG_MANUAL = "[人工/会话门禁]"
 _GATE_TAG_BUILTIN = "[角色内置门禁]"
@@ -574,6 +575,130 @@ def _audit_provider_alignment(roles: list[role_loader.Role]) -> dict[str, Any]:
     }
 
 
+def load_prompt_contracts(path: Path | None = None) -> list[dict[str, Any]]:
+    """读取引擎硬编码输出结构契约登记表（.claude/engine/prompt_contracts.yaml）。"""
+    import yaml
+
+    target = path or _PROMPT_CONTRACTS_PATH
+    if not target.is_file():
+        return []
+    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    if raw is None:
+        return []
+    if not isinstance(raw, dict) or not isinstance(raw.get("contracts", []), list):
+        raise ValueError(f"prompt_contracts.yaml 格式非法（需含 contracts 列表）：{target}")
+    return [c for c in raw.get("contracts", []) if isinstance(c, dict)]
+
+
+def _audit_prompt_contracts(
+    roles: list[role_loader.Role],
+    vault_root: Path,
+    contracts_path: Path | None = None,
+) -> dict[str, Any]:
+    """核对引擎硬编码输出结构登记表：「有契约必须挂校验器」存在性检查。"""
+    issues: list[dict[str, str]] = []
+    registered_roles: set[str] = set()
+    try:
+        contracts = load_prompt_contracts(contracts_path)
+    except Exception as exc:
+        return {
+            "summary": {"total": 0, "issues": 1, "unregistered_subprocess_roles": 0},
+            "issues": [{"role": "*", "artifact": "*", "reason": f"登记表加载失败：{exc}"}],
+            "unregistered_subprocess_roles": [],
+        }
+
+    roles_by_name = {r.name: r for r in roles}
+    try:
+        registry = artifact_registry.load_registry()
+    except artifact_registry.ArtifactRegistryError:
+        registry = {}
+
+    for entry in contracts:
+        role_name = str(entry.get("role", "")).strip()
+        skill_dir = str(entry.get("skill_dir", "")).strip()
+        artifact = str(entry.get("artifact", "")).strip()
+        expected_lint = str(entry.get("expected_lint", "")).strip()
+        require_blocking = bool(entry.get("require_blocking", True))
+        validator_script = str(entry.get("validator_script", "")).strip()
+
+        if role_name:
+            registered_roles.add(role_name)
+        if not role_name or role_name not in roles_by_name:
+            issues.append({
+                "role": role_name or "(empty)",
+                "artifact": artifact or "(empty)",
+                "reason": f"登记角色 '{role_name}' 不在 vault 角色基因中",
+            })
+            continue
+
+        if skill_dir:
+            main_py = config.PROJECT_ROOT / ".claude" / "skills" / skill_dir / "main.py"
+            if not main_py.is_file():
+                issues.append({
+                    "role": role_name, "artifact": artifact,
+                    "reason": f"登记的引擎技能入口不存在：{skill_dir}/main.py",
+                })
+
+        spec = registry.get(artifact)
+        if spec is None:
+            issues.append({
+                "role": role_name, "artifact": artifact,
+                "reason": f"契约产物 [[{artifact}]] 未在 vault 产物注册表登记",
+            })
+            continue
+
+        # 核心不变量：有契约必须挂校验器
+        if not spec.lint:
+            issues.append({
+                "role": role_name, "artifact": artifact,
+                "reason": f"契约产物 [[{artifact}]] 未在注册表挂接 lint 校验器",
+            })
+        else:
+            if expected_lint and spec.lint != expected_lint:
+                issues.append({
+                    "role": role_name, "artifact": artifact,
+                    "reason": f"注册表 lint='{spec.lint}' 与登记期望 '{expected_lint}' 不一致",
+                })
+            if spec.lint not in artifact_check._LINTS:
+                issues.append({
+                    "role": role_name, "artifact": artifact,
+                    "reason": f"契约 lint '{spec.lint}' 未在引擎 artifact_check._LINTS 注册",
+                })
+            if require_blocking and not spec.lint_blocking:
+                issues.append({
+                    "role": role_name, "artifact": artifact,
+                    "reason": f"契约产物 [[{artifact}]] 要求 lint_blocking: true，实际未启用阻断",
+                })
+
+        if validator_script and not (vault_root / validator_script).is_file():
+            issues.append({
+                "role": role_name, "artifact": artifact,
+                "reason": f"登记的 vault 校验脚本不存在：{validator_script}",
+            })
+
+    # 透明列出尚未登记契约的 subprocess 业务角色（advisory，不进 strict 误杀）
+    unregistered_subproc: list[str] = []
+    for r in roles:
+        if r.executor != "subprocess" or r.name in registered_roles or not r.produces:
+            continue
+        try:
+            sd = workflow.role_to_skill_dir(r.name)
+            if (config.PROJECT_ROOT / ".claude" / "skills" / sd / "main.py").is_file():
+                unregistered_subproc.append(f"{r.name} ({sd})")
+        except Exception:
+            continue
+
+    return {
+        "summary": {
+            "total": len(contracts),
+            "issues": len(issues),
+            "unregistered_subprocess_roles": len(unregistered_subproc),
+        },
+        "issues": issues,
+        "unregistered_subprocess_roles": sorted(unregistered_subproc),
+    }
+
+
 def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
     """Build a read-only wiring report from the vault and engine loaders."""
     root = Path(vault_root) if vault_root is not None else config.VAULT_ROOT
@@ -598,6 +723,7 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
         "artifacts": artifacts,
         "doc_gates": _audit_doc_gates(root),
         "provider_alignment": _audit_provider_alignment(roles),
+        "prompt_contracts": _audit_prompt_contracts(roles, root),
         "source_coverage": _audit_source_coverage(
             root, roles, loaded_workflows, rules, skills, artifacts,
         ),
@@ -727,6 +853,23 @@ def render_text_report(report: dict[str, Any]) -> str:
     else:
         lines.append("  ✅ 全部角色 model / reasoning_effort / vision_inputs 与 provider 能力对齐。")
 
+    pc = report.get("prompt_contracts") or {
+        "summary": {"total": 0, "issues": 0, "unregistered_subprocess_roles": 0},
+        "issues": [], "unregistered_subprocess_roles": [],
+    }
+    lines.append(
+        f"\n[7] 引擎硬编码输出契约登记（已登记 {pc['summary']['total']} 条，缺口 {pc['summary']['issues']} 项"
+        f"，未登记有产物 subprocess 角色 {pc['summary']['unregistered_subprocess_roles']} 个）"
+    )
+    if pc["issues"]:
+        lines.append("  ❌ 契约登记与校验器不匹配（--strict 拦截）：")
+        for item in pc["issues"]:
+            lines.append(f"      - {item['role']} / {item['artifact']}: {item['reason']}")
+    else:
+        lines.append("  ✅ 已登记硬编码输出契约均已挂接有效校验器。")
+    if pc["unregistered_subprocess_roles"]:
+        lines.append(f"  ℹ️ 未登记契约的有产物 subprocess 角色（advisory）：{', '.join(pc['unregistered_subprocess_roles'])}")
+
     return "\n".join(lines)
 
 
@@ -775,6 +918,9 @@ def strict_violations(
     pa_issues = (report.get("provider_alignment") or {}).get("summary", {}).get("issues", 0)
     if pa_issues > 0:
         violations.append(f"角色与 provider 能力不对齐({pa_issues})")
+    pc_issues = (report.get("prompt_contracts") or {}).get("summary", {}).get("issues", 0)
+    if pc_issues > 0:
+        violations.append(f"硬编码输出契约缺校验器({pc_issues})")
     return violations
 
 

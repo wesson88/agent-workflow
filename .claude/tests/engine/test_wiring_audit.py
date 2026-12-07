@@ -35,6 +35,7 @@ def mini_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(artifact_check, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr(wikilink, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr("engine.obsidian_io.VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", tmp_path / "empty_contracts.yaml")
     monkeypatch.setenv("AGENT_ARTIFACT_CHECK", "fail")
     role_loader.invalidate_cache()
     artifact_registry.invalidate_cache()
@@ -152,6 +153,31 @@ def test_build_wiring_report_detects_all_gaps(mini_vault: Path):
     assert "必须跑" in dg["unlabeled"][0]["snippet"]
 
 
+def test_strict_rejects_prompt_contract_without_validator(mini_vault: Path, monkeypatch: pytest.MonkeyPatch):
+    """登记在 prompt_contracts.yaml 的硬编码契约，若产物注册表未挂校验器，--strict 必须拒跑。"""
+    contracts_file = mini_vault / "prompt_contracts.yaml"
+    _write(
+        contracts_file,
+        "contracts:\n"
+        "  - role: 架构师\n"
+        "    artifact: PRD\n"
+        "    expected_lint: music_final_suno_prompt\n"
+        "    require_blocking: true\n",
+    )
+    monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", contracts_file)
+    # 去掉 PRD 的 lint 后，prompt_contracts 应检出缺校验器并触发 strict 违规
+    _write(
+        mini_vault / "00-系统" / "产物注册表" / "se" / "PRD.md",
+        '---\nartifact: PRD\ndomain: se\npath_template: "{proj_root}/PRD.md"\n'
+        'format: md\nproducer: 架构师\nconsumers: [后端工程师]\n---\n',
+    )
+    artifact_registry.invalidate_cache()
+    report = wiring_audit.build_wiring_report(mini_vault)
+    assert report["prompt_contracts"]["summary"]["issues"] == 1
+    assert "未在注册表挂接 lint 校验器" in report["prompt_contracts"]["issues"][0]["reason"]
+    assert any("硬编码输出契约缺校验器" in v for v in wiring_audit.strict_violations(report))
+
+
 def test_strict_mode_and_snapshot_write(mini_vault: Path):
     rc = wiring_audit.main(["--format", "json", "--strict", "--write-snapshot"])
     assert rc == 1
@@ -267,6 +293,7 @@ def test_strict_rejects_empty_vault(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(artifact_check, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr(wikilink, "VAULT_ROOT", tmp_path)
     monkeypatch.setattr("engine.obsidian_io.VAULT_ROOT", tmp_path)
+    monkeypatch.setattr(wiring_audit, "_PROMPT_CONTRACTS_PATH", tmp_path / "empty_contracts.yaml")
     role_loader.invalidate_cache()
     artifact_registry.invalidate_cache()
     wikilink.invalidate_cache()
