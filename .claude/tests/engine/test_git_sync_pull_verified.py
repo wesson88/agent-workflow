@@ -109,3 +109,34 @@ def test_ensure_on_agent_branch_verifies_remote_before_checkout(monkeypatch):
         git_sync.ensure_on_agent_branch(
             verifier=lambda repo, *, sha: (False, "audit status creator is untrusted"),
         )
+
+
+def test_ensure_on_agent_branch_verifies_existing_local_agent_before_switch(monkeypatch):
+    sha = "d" * 40
+    cmds: list[tuple[str, ...]] = []
+
+    def fake_run(*args, check=True, capture=False):
+        cmds.append(args)
+        if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return _cp("main\n")
+        if args[:2] == ("branch", "--format=%(refname:short)"):
+            return _cp("agent\nmain\n")
+        if args[:2] == ("rev-parse", "agent"):
+            return _cp(sha + "\n")
+        if args[:3] == ("remote", "get-url", "origin"):
+            return _cp("https://github.com/wesson88/general-os-system.git\n")
+        if args[:2] == ("switch", "agent"):
+            return _cp("")
+        raise AssertionError(f"意外 git 命令：{args}")
+
+    monkeypatch.setattr(git_sync, "_run", fake_run)
+    with pytest.raises(git_sync.AgentAuditRejectedError, match="audit status is missing"):
+        git_sync.ensure_on_agent_branch(
+            verifier=lambda repo, *, sha: (False, "audit status is missing"),
+        )
+    assert ("switch", "agent") not in cmds
+
+    # 通过审计后允许切换
+    cmds.clear()
+    git_sync.ensure_on_agent_branch(verifier=lambda repo, *, sha: (True, "ok"))
+    assert ("switch", "agent") in cmds

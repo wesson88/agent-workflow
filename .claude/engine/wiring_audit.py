@@ -701,9 +701,7 @@ def _audit_prompt_contracts(
         yaml.safe_load(contract_file.read_text(encoding="utf-8")) or {}
         if contract_file.is_file() else {}
     )
-    legacy_advisory = set(raw_contracts.get(
-        "legacy_advisory_roles", ["架构师", "技术主管", "后端工程师"],
-    ))
+    legacy_advisory = set(raw_contracts.get("legacy_advisory_roles") or [])
     unregistered_subproc: list[str] = []
     for r in roles:
         if r.executor != "subprocess" or r.name in registered_roles or not r.produces:

@@ -92,10 +92,83 @@ def _lint_music_final_suno_prompt(
     return issues
 
 
+_VALID_PROJECT_TYPES = frozenset({"backend-only", "frontend-only", "full-stack"})
+_SE_API_ENDPOINT_RE = re.compile(
+    r"\b(?:GET|POST|PUT|DELETE|PATCH)\b|/[A-Za-z0-9_./{}-]+|端点|接口|endpoint",
+    re.IGNORECASE,
+)
+_SE_NO_API_RE = re.compile(r"无\s*API|无\s*HTTP|纯\s*CLI|仅\s*CLI|无对外接口", re.IGNORECASE)
+
+
+def _lint_se_tech_lead_brief(
+    content: str,
+    *,
+    project: str | None = None,
+    path: Path | None = None,
+) -> list[str]:
+    """架构师产物 `给技术主管.md` 结构校验：frontmatter 必含合法 project_type，正文非空。"""
+    from .obsidian_io import split_frontmatter
+
+    issues: list[str] = []
+    fm, body = split_frontmatter(content)
+    if not isinstance(fm, dict) or not fm:
+        issues.append("缺少 YAML frontmatter（必须包含 project_type）")
+    else:
+        pt = str(fm.get("project_type", "")).strip()
+        if pt not in _VALID_PROJECT_TYPES:
+            issues.append(
+                f"frontmatter.project_type={pt!r} 非法，必须为 {sorted(_VALID_PROJECT_TYPES)} 之一"
+            )
+    if not (body or "").strip():
+        issues.append("正文为空，缺少任务清单")
+    return issues
+
+
+def _lint_se_backend_index(
+    content: str,
+    *,
+    project: str | None = None,
+    path: Path | None = None,
+) -> list[str]:
+    """技术主管产物 `给后端-索引.md` 结构校验：含任务清单表或显式跳过说明。"""
+    text = (content or "").strip()
+    if not text:
+        return ["给后端-索引.md 内容为空"]
+    if any(marker in text for marker in ("无后端业务", "跳过", "skip_reason", "总工时：0 h")):
+        return []
+    issues: list[str] = []
+    if "## 任务清单" not in text:
+        issues.append("缺少 `## 任务清单` 章节")
+    if not re.search(r"^\|\s*id\s*\|", text, re.MULTILINE | re.IGNORECASE):
+        issues.append("缺少标准任务表格表头（`| id | ... |`）")
+    return issues
+
+
+def _lint_se_api_contract(
+    content: str,
+    *,
+    project: str | None = None,
+    path: Path | None = None,
+) -> list[str]:
+    """后端工程师产物 `API契约.md` 结构校验：含标题及接口定义（或显式无 API 说明）。"""
+    text = (content or "").strip()
+    if not text:
+        return ["API契约.md 内容为空"]
+    issues: list[str] = []
+    if not re.search(r"^#\s+\S", text, re.MULTILINE):
+        issues.append("缺少 Markdown 标题")
+    if not _SE_API_ENDPOINT_RE.search(text) and not _SE_NO_API_RE.search(text):
+        issues.append("未发现 HTTP 方法/端点定义，也未显式说明无 API")
+    return issues
+
+
 # lint 名 → (content -> 问题列表) 或 (content, *, project, path -> 问题列表)。
 # 条目 frontmatter `lint:` 引用这里的键；`lint_blocking: true` 时问题进 blocking。
 _LINTS: dict[str, Callable[..., list[str]]] = {
     "music_final_suno_prompt": _lint_music_final_suno_prompt,
+    "se_tech_lead_brief": _lint_se_tech_lead_brief,
+    "se_backend_index": _lint_se_backend_index,
+    "se_api_contract": _lint_se_api_contract,
 }
 
 

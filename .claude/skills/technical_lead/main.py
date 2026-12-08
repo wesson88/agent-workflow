@@ -466,16 +466,22 @@ def _run_pass_split(
     # 方案 A（2026-05-21）：剥离 index_md_body 字段。让 LLM 在 JSON 字符串里
     # 写整段 markdown 太脆弱（未转义 `"` 即崩），索引交给模板渲染更稳。
     from engine.skill_trigger import render_candidate_hints
+    from engine.wiring_audit import render_prompt_structure
 
     candidate_hints = render_candidate_hints(
         {role_name: VAULT_ROOT / "20-知识" / "角色技能" / "se" / role_name},
         base_prompt,
     )
+    index_contract = (
+        f"\n**索引输出契约**：\n{render_prompt_structure('给后端索引')}\n"
+        if side == "后端" else ""
+    )
 
     plan_prompt = base_prompt + (
         f"**本轮只列{side}任务大纲（不写任务细节、不写索引正文 — 索引由编排引擎模板生成）**。"
         f"请输出**单个 JSON 块**：\n\n"
-        "```json\n"
+        + index_contract
+        + "\n```json\n"
         "{\n"
         '  "tasks": [\n'
         '    {"id": "T01", "title": "...", "summary": "1-3 句，含核心交付 + 关键依赖 + [[skill]] wikilink", '

@@ -151,13 +151,14 @@ def _render_api_contract_mandate(project: str) -> str:
     "上面是路径**示例**"整体降级——6 次真实成功跑零产出。
     必产文件必须与示例清单分离、单独强调。
     """
+    from engine.wiring_audit import render_prompt_structure
+
     return (
         f"\n**本轮必产文件（不是示例，缺失即任务不完整）**：\n"
         f"在全部代码 FILE 块之后，追加一个 FILE 块 "
         f"`10-项目/{project}/API契约.md`，汇总本项目后端**全部**对外接口"
         f"（含此前任务已实现的，见指令索引/已生成文件列表）：\n"
-        f"  - 每个接口：方法 + 路径 + 请求字段 + 响应字段 + 错误码\n"
-        f"  - 鉴权方式与通用错误格式各一节\n"
+        f"{render_prompt_structure('API契约')}\n"
     )
 
 

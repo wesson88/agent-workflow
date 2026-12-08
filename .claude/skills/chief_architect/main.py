@@ -116,6 +116,7 @@ def main() -> int:
     )
 
     from engine.skill_trigger import render_candidate_hints
+    from engine.wiring_audit import render_prompt_structure
 
     candidate_hints = render_candidate_hints(
         {
@@ -146,13 +147,8 @@ def main() -> int:
         "**给技术主管文件体积约束**：\n"
         "- 总字符数 ≤ 8,000\n"
         "- 每个任务条目 ≤ 200 字，清晰标注 id/title/role/estimate_hours/depends_on\n\n"
-        "**文件首部 frontmatter 必须包含 `project_type` 字段**（用于驱动技术主管"
-        "的对称跳过判断）：\n"
-        "- `project_type: backend-only` — CLI / 库 / 工具 / 数据管线 / 后台 job / "
-        "API-only 服务（无浏览器或移动端 UI）\n"
-        "- `project_type: frontend-only` — 静态站 / 纯前端 SPA / 浏览器扩展 "
-        "（无服务端业务逻辑）\n"
-        "- `project_type: full-stack` — 同时含前端 UI 与后端服务\n\n"
+        + render_prompt_structure("给技术主管")
+        + "\n\n"
         "frontmatter 模板示例：\n"
         "```yaml\n"
         "---\n"

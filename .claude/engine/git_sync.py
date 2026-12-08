@@ -145,6 +145,27 @@ def _load_remote_verifier() -> Callable[..., tuple[bool, str]]:
     return module.verify_agent_audit
 
 
+def _verify_agent_sha(
+    sha: str,
+    *,
+    repo: str | None = None,
+    verifier: Callable[..., tuple[bool, str]] | None = None,
+    label: str | None = None,
+) -> str:
+    """核验指定 agent SHA 是否通过远端可信审计；未通过抛出 AgentAuditRejectedError。"""
+    resolved_repo = repo or _parse_github_repo(_origin_url())
+    if not resolved_repo:
+        raise AgentAuditRejectedError("缺少 vault GitHub 仓库名（请传 --repo owner/repo 或配置 GitHub origin）")
+    fn = verifier or _load_remote_verifier()
+    ok, reason = fn(resolved_repo, sha=sha)
+    if not ok:
+        target = label or AGENT_BRANCH
+        raise AgentAuditRejectedError(
+            f"隔离未通过审计的 {target} 提交 {sha[:12]}：{reason}"
+        )
+    return sha
+
+
 def verify_remote_agent_tip(
     repo: str | None = None,
     *,
@@ -157,16 +178,9 @@ def verify_remote_agent_tip(
     remote_sha = _run("rev-parse", f"origin/{AGENT_BRANCH}", capture=True).stdout.strip().lower()
     if not remote_sha:
         raise AgentAuditRejectedError(f"无法解析 origin/{AGENT_BRANCH} 的精确 SHA")
-    resolved_repo = repo or _parse_github_repo(_origin_url())
-    if not resolved_repo:
-        raise AgentAuditRejectedError("缺少 vault GitHub 仓库名（请传 --repo owner/repo 或配置 GitHub origin）")
-    fn = verifier or _load_remote_verifier()
-    ok, reason = fn(resolved_repo, sha=remote_sha)
-    if not ok:
-        raise AgentAuditRejectedError(
-            f"隔离未通过审计的 origin/{AGENT_BRANCH} 提交 {remote_sha[:12]}：{reason}"
-        )
-    return remote_sha
+    return _verify_agent_sha(
+        remote_sha, repo=repo, verifier=verifier, label=f"origin/{AGENT_BRANCH}",
+    )
 
 
 def pull_verified_agent(
@@ -194,12 +208,17 @@ def ensure_on_agent_branch(
     verify_remote: bool = True,
     verifier: Callable[..., tuple[bool, str]] | None = None,
 ) -> None:
-    """切到 agent 分支；本地不存在且需消费 origin/agent 时先核验远端可信审计。"""
+    """切到 agent 分支；无论本地已存在还是首次从 origin/agent 检出，verify_remote=True 时均先核验远端可信审计。"""
     if _current_branch() == AGENT_BRANCH:
         return
-    # 已存在的本地分支
+    # 已存在的本地分支：切过去前同样核验其 HEAD SHA（防切换消费未审计的本地/陈旧 agent 提交）
     branches = _run("branch", "--format=%(refname:short)", capture=True).stdout.split()
     if AGENT_BRANCH in branches:
+        if verify_remote:
+            local_sha = _run("rev-parse", AGENT_BRANCH, capture=True).stdout.strip().lower()
+            if not local_sha:
+                raise AgentAuditRejectedError(f"无法解析本地 {AGENT_BRANCH} 的精确 SHA")
+            _verify_agent_sha(local_sha, verifier=verifier, label=f"本地 {AGENT_BRANCH}")
         _run("switch", AGENT_BRANCH)
         return
     # 尝试从 origin/agent 创建（先核验远端审计状态，未通过即隔离）

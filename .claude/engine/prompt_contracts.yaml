@@ -19,10 +19,7 @@
 
 schema_version: 2
 
-legacy_advisory_roles:
-  - 架构师
-  - 技术主管
-  - 后端工程师
+legacy_advisory_roles: []
 
 contracts:
   - role: 音乐总监
@@ -62,3 +59,63 @@ contracts:
 
       [Outro - fade out, no vocals]
       ```
+
+  - role: 架构师
+    skill_dir: chief_architect
+    artifact: 给技术主管
+    expected_lint: se_tech_lead_brief
+    require_blocking: true
+    prompt_structure: |
+      **文件首部 frontmatter 必须包含 `project_type` 字段**（用于驱动技术主管的对称跳过判断）：
+      - `project_type: backend-only` — CLI / 库 / 工具 / 数据管线 / 后台 job / API-only 服务（无浏览器或移动端 UI）
+      - `project_type: frontend-only` — 静态站 / 纯前端 SPA / 浏览器扩展（无服务端业务逻辑）
+      - `project_type: full-stack` — 同时含前端 UI 与后端服务
+    sample_content: |
+      ---
+      type: tech-lead-brief
+      project_type: backend-only
+      from: 架构师
+      to: 技术主管
+      ---
+
+      # 给技术主管
+
+      - T01：实现核心 API 与单测（role: 后端，estimate_hours: 3，depends_on: []）
+
+  - role: 技术主管
+    skill_dir: technical_lead
+    artifact: 给后端索引
+    expected_lint: se_backend_index
+    require_blocking: true
+    prompt_structure: |
+      - 输出单个合法 JSON 块，包含 `tasks` 数组（每项含 `id`、`title`、`summary`、`estimate_hours`、`depends_on`）；无业务时返回 `{"tasks": [], "skip_reason": "..."}`。
+      - 引擎模板据此渲染 `给后端-索引.md`（必含 `## 任务清单` 与 `| id | 标题 | 工时(h) | depends_on |` 表格，或显式跳过说明）。
+    sample_content: |
+      # 给后端-索引
+
+      ## 任务清单
+
+      | id | 标题 | 工时(h) | depends_on |
+      |----|------|---------|------------|
+      | T01 | 实现用户登录接口 | 3 | — |
+
+      **总工时：3 h**
+
+  - role: 后端工程师
+    skill_dir: dev_backend
+    artifact: API契约
+    expected_lint: se_api_contract
+    require_blocking: true
+    prompt_structure: |
+      - 每个接口写明：HTTP 方法 + 路径 + 请求字段 + 响应字段 + 错误码（无 HTTP 接口的纯 CLI/库项目须显式写明「无 API」）
+      - 鉴权方式与通用错误格式各一节
+    sample_content: |
+      # API契约
+
+      ## 1. 鉴权与通用错误格式
+      - 无鉴权（架构决策，见系统设计）
+
+      ## 2. 接口清单
+      ### POST /api/login
+      - 请求：`{"username": "str", "password": "str"}`
+      - 响应：`200 {"token": "str"}`；`401 {"detail": "invalid credentials"}`

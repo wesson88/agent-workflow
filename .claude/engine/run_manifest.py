@@ -180,7 +180,7 @@ def build_run_manifest(
             "violations": violations,
         }
 
-    # 3. 远端可信审计核验（仅在显式要求时执行；与 --skip-wiring-audit 独立）
+    # 3. 远端可信审计核验（run_chain 默认要求，仅 --local-unverified 显式跳过；与 --skip-wiring-audit 独立）
     resolved_repo = vault_repo or vault_git.get("origin_repo")
     if not require_remote_audit:
         remote_audit: dict[str, Any] = {
