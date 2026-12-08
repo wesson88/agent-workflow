@@ -140,3 +140,24 @@ def test_ensure_on_agent_branch_verifies_existing_local_agent_before_switch(monk
     cmds.clear()
     git_sync.ensure_on_agent_branch(verifier=lambda repo, *, sha: (True, "ok"))
     assert ("switch", "agent") in cmds
+
+
+def test_ensure_on_agent_branch_verifies_when_already_on_agent(monkeypatch):
+    sha = "e" * 40
+
+    def fake_run(*args, check=True, capture=False):
+        if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return _cp("agent\n")
+        if args[:2] == ("rev-parse", "HEAD"):
+            return _cp(sha + "\n")
+        if args[:3] == ("remote", "get-url", "origin"):
+            return _cp("https://github.com/wesson88/general-os-system.git\n")
+        raise AssertionError(f"意外 git 命令：{args}")
+
+    monkeypatch.setattr(git_sync, "_run", fake_run)
+    with pytest.raises(git_sync.AgentAuditRejectedError, match="audit status is missing"):
+        git_sync.ensure_on_agent_branch(
+            verifier=lambda repo, *, sha: (False, "audit status is missing"),
+        )
+    # 审计通过后正常放行
+    git_sync.ensure_on_agent_branch(verifier=lambda repo, *, sha: (True, "ok"))

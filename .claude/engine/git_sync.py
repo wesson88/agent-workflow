@@ -208,8 +208,13 @@ def ensure_on_agent_branch(
     verify_remote: bool = True,
     verifier: Callable[..., tuple[bool, str]] | None = None,
 ) -> None:
-    """切到 agent 分支；无论本地已存在还是首次从 origin/agent 检出，verify_remote=True 时均先核验远端可信审计。"""
+    """切到 agent 分支；无论已在 agent、切换本地已有 agent 还是首次从 origin/agent 检出，verify_remote=True 时均先核验远端可信审计。"""
     if _current_branch() == AGENT_BRANCH:
+        if verify_remote:
+            head_sha = _run("rev-parse", "HEAD", capture=True).stdout.strip().lower()
+            if not head_sha:
+                raise AgentAuditRejectedError(f"无法解析当前 {AGENT_BRANCH} HEAD 的精确 SHA")
+            _verify_agent_sha(head_sha, verifier=verifier, label=f"当前 {AGENT_BRANCH}")
         return
     # 已存在的本地分支：切过去前同样核验其 HEAD SHA（防切换消费未审计的本地/陈旧 agent 提交）
     branches = _run("branch", "--format=%(refname:short)", capture=True).stdout.split()

@@ -312,3 +312,18 @@ class TestMusicDirectorContractAlignment:
             assert issues == [], f"{entry['role']}/{entry['artifact']} 契约样例未通过 {lint_name}：{issues}"
             checked += 1
         assert checked >= 1
+
+    def test_se_registered_lints_reject_broken_outputs(self):
+        from engine import artifact_check
+
+        # 1. se_tech_lead_brief：缺合法 project_type 必须拒绝
+        bad_brief = "---\ntype: tech-lead-brief\nproject_type: invalid\n---\n# 给技术主管\n- T01\n"
+        assert artifact_check._LINTS["se_tech_lead_brief"](bad_brief)
+
+        # 2. se_backend_index：既非跳过又缺任务清单表头必须拒绝
+        bad_index = "# 给后端-索引\n\n随便写一段没有表格的正文\n"
+        assert artifact_check._LINTS["se_backend_index"](bad_index)
+
+        # 3. se_api_contract：既无 HTTP 端点又未显式声明无 API 必须拒绝
+        bad_api = "# 说明文档\n\n这里只写了背景介绍，没有任何路径或方法说明。\n"
+        assert artifact_check._LINTS["se_api_contract"](bad_api)
