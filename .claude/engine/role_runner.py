@@ -59,16 +59,10 @@ from .ability_loader import assemble_user_context  # noqa: E402
 from .media import MediaUnavailable, build_attachments, collect_media  # noqa: E402
 from .music_policy_bridge import resolve_project_music_policy, format_music_policy
 
-# music 扇出 dormant 约定（原 music_mastering_engineer/main.py，收编为通用规则）
-#
-# `_DORMANT_MARKER` 是**唯一出处**：既进 `_DORMANT_KEYWORDS` 供 `_detect_dormant`
-# 识别，也进 `_build_user_prompt` 的扇出说明供上游照写。两处各写一遍字面量的话，
-# 改一处漏一处 = dormant 指令写了但检测不到 = 又一条静默失效。
+# music 扇出 dormant 约定：只识别当前角色的显式状态。
+# 优先使用指令 frontmatter status: active/dormant；旧指令仅认正文首个非空行
+# 的状态标记起始。裸词 dormant / 不启动可能指向别的角色，不得触发本人降级。
 _DORMANT_MARKER = "本项目状态：dormant"
-_DORMANT_KEYWORDS = ("dormant", _DORMANT_MARKER, "不启动")
-# `_detect_dormant` 的扫描窗口（正文去 frontmatter 后的前 N char）。见该函数 docstring：
-# 裸词 `dormant` 在宽窗口下会把"提到 dormant"误判成"自己 dormant"。
-_DORMANT_HEAD_CHARS = 300
 
 # frontmatter 链接写法契约（治理三层里的"提示词层"，见 engine/frontmatter_links.py）
 #
@@ -97,18 +91,10 @@ frontmatter 硬约束（写错**不会报错**，但 Obsidian / Dataview 会静�
 
 
 def _detect_dormant(instruction_path: Path | None) -> bool:
-    """读 `指令/给<自身>.md` **正文开头**判断上游是否明示 dormant。
+    """只从当前角色指令的显式状态识别 dormant。
 
-    2026-09-06：扫描窗口从「全文前 2000 char」收到「正文（去 frontmatter）前
-    {head} char」。此前 2000 char 的窗口足以覆盖大半份指令，而 `_DORMANT_KEYWORDS`
-    里有裸词 `dormant` —— 一份**非** dormant 的指令只要在正文里提一句「本项目
-    dormant 角色见 §4.2」就会被误判成自己 dormant，整轮降级输出。
-    以前这个假阳性碰不到（dormant 角色压根收不到指令文件，见
-    `_expand_fanout_outputs`），改成"照扇出、标 dormant"后指令文件里讨论 dormant
-    会变常见，必须先把判据收紧。
-
-    收到正文开头也与本函数 docstring 一贯的语义一致 —— 判据是「开头明示」，
-    不是「全文任意处提到」。
+    frontmatter 的 active/dormant 是机器可读状态；旧指令没有该字段时，
+    正文首个非空行必须以状态标记起始，可跟旧指令的括注。其他角色的停用说明不参与判定。
     """
     if instruction_path is None or not instruction_path.exists():
         return False
@@ -118,13 +104,20 @@ def _detect_dormant(instruction_path: Path | None) -> bool:
         return False
     from .obsidian_io import split_frontmatter
     try:
-        _, body = split_frontmatter(text)
+        meta, body = split_frontmatter(text)
     except Exception:
-        # frontmatter YAML 挂了不该连累 dormant 判定：退回整段
-        body = text
-    head = body[:_DORMANT_HEAD_CHARS]
-    return any(kw in head for kw in _DORMANT_KEYWORDS)
+        meta, body = {}, text
 
+    status = str(meta.get("status", "")).strip().lower()
+    if status in {"active", "dormant"}:
+        return status == "dormant"
+
+    first_line = next((line.strip() for line in body.splitlines() if line.strip()), "")
+    candidate = first_line.lstrip("* ")
+    if not candidate.startswith(_DORMANT_MARKER):
+        return False
+    suffix = candidate[len(_DORMANT_MARKER):]
+    return not suffix or suffix[0] in {"*", " ", "（", "("}
 
 # Suno Style 段实测（原 music_composer/main.py post-write 兜底，随 CLI 壳瘦身
 # 收编为通用规则；凌晨四点 2026-07-25 实跑证实 runner 路径曾丢失该 audit 字段）。
