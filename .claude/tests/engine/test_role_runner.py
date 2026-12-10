@@ -157,8 +157,8 @@ class TestRunRole:
         ]
 
     def test_dormant_fanout_note_carries_marker(self):
-        """扇出说明必须把工程判据（marker）原样交给上游，否则它写的 dormant
-        指令检测不到 —— dormant 角色会当正常角色跑，伪造出一份不该存在的产物。"""
+        """扇出说明必须把工程判据（frontmatter status + 正文双写 marker）交给上游，
+        否则它写的 dormant 指令检测不到 —— dormant 角色会当正常角色跑，伪造出一份不该存在的产物。"""
         from engine.role_runner import _DORMANT_MARKER, _build_user_prompt
 
         class R:
@@ -170,9 +170,19 @@ class TestRunRole:
             ["x/指令/给作词.md", "x/指令/给作曲.md"],
             False, fanout_dormant={"作词"},
         )
+        assert "status: dormant" in prompt
+        assert "status: active" in prompt
+        assert "以 frontmatter 的 `status` 字段为准" in prompt
         assert _DORMANT_MARKER in prompt
         assert "一份都不能少" in prompt
         assert "不扇出" not in prompt, "旧措辞会让上游漏写 dormant 角色的指令"
+
+        active_only_prompt = _build_user_prompt(
+            R(), "p", "t", "ctx",
+            ["x/指令/给作词.md", "x/指令/给作曲.md"],
+            False, fanout_dormant=set(),
+        )
+        assert "status: active" in active_only_prompt
 
     def test_detect_dormant_ignores_late_mention(self, tmp_path):
         """裸词 `dormant` 只在**正文开头**才算数。

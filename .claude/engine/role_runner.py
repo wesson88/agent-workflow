@@ -93,8 +93,9 @@ frontmatter 硬约束（写错**不会报错**，但 Obsidian / Dataview 会静�
 def _detect_dormant(instruction_path: Path | None) -> bool:
     """只从当前角色指令的显式状态识别 dormant。
 
-    frontmatter 的 active/dormant 是机器可读状态；旧指令没有该字段时，
-    正文首个非空行必须以状态标记起始，可跟旧指令的括注。其他角色的停用说明不参与判定。
+    frontmatter 的 `status: active|dormant` 是第一优先级机器可读判据；
+    旧指令没有该字段时，允许跳过至多一行一级标题（`# `），其后首个非空行
+    必须以状态标记起始（可跟旧指令括注）。其他角色的停用说明不参与判定。
     """
     if instruction_path is None or not instruction_path.exists():
         return False
@@ -112,7 +113,13 @@ def _detect_dormant(instruction_path: Path | None) -> bool:
     if status in {"active", "dormant"}:
         return status == "dormant"
 
-    first_line = next((line.strip() for line in body.splitlines() if line.strip()), "")
+    non_empty = [line.strip() for line in body.splitlines() if line.strip()]
+    if not non_empty:
+        return False
+    idx = 1 if non_empty[0].startswith("# ") else 0
+    if idx >= len(non_empty):
+        return False
+    first_line = non_empty[idx]
     candidate = first_line.lstrip("* ")
     if not candidate.startswith(_DORMANT_MARKER):
         return False
@@ -540,15 +547,14 @@ def _build_user_prompt(
             # 下游 consume 拿得到文件，链是完整的。
             fanout_note = (
                 f"\n（本项目上游已判 dormant：{sorted(fanout_dormant)}。"
-                f"**这些角色的指令仍然要扇出，一份都不能少**，但内容按 dormant 写："
-                f"正文第一行必须是 `**{_DORMANT_MARKER}**`，随后写清 dormant 理由与"
-                f"未来 promote 的触发条件，**不要写业务指令**。"
-                f"该标记是工程层判据（引擎读正文开头识别 dormant 并让该角色走降级"
-                f"输出），漏写会让它按正常角色跑、伪造出一份不该存在的产物。\n"
-                f"其余角色的指令按对应下游职责定制化，不要复制粘贴。）\n"
+                f"**这些角色的指令仍然要扇出，一份都不能少**，引擎以 frontmatter 的 `status` 字段为准（`active` / `dormant`）：\n"
+                f"- dormant 角色：frontmatter 必须写 `status: dormant`，且正文第一行双写 `**{_DORMANT_MARKER}**`，"
+                f"随后写清 dormant 理由与未来 promote 的触发条件，**不要写业务指令**；"
+                f"漏标会让该角色按正常流程跑、伪造出一份不该存在的产物。\n"
+                f"- 其余启用角色：frontmatter 必须写 `status: active`，按对应下游职责定制化，不要复制粘贴。）\n"
             )
         elif any("指令/给" in rel for rel in output_rels) and n > 1:
-            fanout_note = "\n（每份扇出指令按对应下游角色职责定制化，不要复制粘贴。）\n"
+            fanout_note = "\n（每份扇出指令的 frontmatter 须显式写 `status: active`，按对应下游角色职责定制化，不要复制粘贴。）\n"
         style_line = (
             f"\n执行风格硬约束（角色基因 style）：{role.style}\n" if role.style else ""
         )
