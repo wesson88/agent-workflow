@@ -36,13 +36,15 @@ def test_body_marker_is_explicit_and_other_no_start_is_not(tmp_path: Path):
     assert _detect_dormant(instruction) is False
 
 
-def test_frontmatter_active_overrides_body_dormant_marker(tmp_path: Path):
+def test_frontmatter_active_overrides_body_dormant_marker(tmp_path: Path, capsys):
     instruction = tmp_path / "给作曲.md"
     instruction.write_text(
         "---\nrole: 作曲\nstatus: active\n---\n\n**本项目状态：dormant**\n",
         encoding="utf-8",
     )
     assert _detect_dormant(instruction) is False
+    err = capsys.readouterr().err
+    assert "dormant 状态冲突" in err
 
 
 def test_fallback_skips_at_most_one_h1_heading(tmp_path: Path):

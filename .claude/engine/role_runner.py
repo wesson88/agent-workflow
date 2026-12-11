@@ -10,8 +10,8 @@ engine/role_runner.py — 声明驱动通用角色执行器（架构演进第 3 
      artifact_check 同一封闭规则；{project} 由 resolve_path 绑定）
   3. build_system_prompt（基因 body + 契约/能力摘要 + OUTPUT_FORMAT_SPEC）
   4. context = read_input_files + rule_refs 章节注入 + genre/keyword skill 双路径
-  5. dormant 识别（music 扇出约定：`指令/给<自身>.md` 开头 dormant 关键词——
-     域约定收编为一条规则，非角色特例）
+  5. dormant 识别（music 扇出约定：以 `指令/给<自身>.md` frontmatter `status: active|dormant`
+     为准，无该字段时回落正文首行 `本项目状态：dormant`——域约定收编为一条规则，非角色特例）
   6. user_prompt 通用组装：产出指引来自**产物注册表条目正文**（D2 决策红利：
      注册表正文本就是"给 LLM 的产物说明"）；未注册产物回退基因职责句
   7. call_claude → FILE 块解析 → resolve_path 写盘
@@ -90,6 +90,20 @@ frontmatter 硬约束（写错**不会报错**，但 Obsidian / Dataview 会静�
 """
 
 
+def _body_has_dormant_marker(body: str) -> bool:
+    non_empty = [line.strip() for line in body.splitlines() if line.strip()]
+    if not non_empty:
+        return False
+    idx = 1 if non_empty[0].startswith("# ") else 0
+    if idx >= len(non_empty):
+        return False
+    candidate = non_empty[idx].lstrip("* ")
+    if not candidate.startswith(_DORMANT_MARKER):
+        return False
+    suffix = candidate[len(_DORMANT_MARKER):]
+    return not suffix or suffix[0] in {"*", " ", "（", "("}
+
+
 def _detect_dormant(instruction_path: Path | None) -> bool:
     """只从当前角色指令的显式状态识别 dormant。
 
@@ -111,20 +125,15 @@ def _detect_dormant(instruction_path: Path | None) -> bool:
 
     status = str(meta.get("status", "")).strip().lower()
     if status in {"active", "dormant"}:
+        if status == "active" and _body_has_dormant_marker(body):
+            print(
+                f"[WARN] dormant 状态冲突：{instruction_path} frontmatter 为 status: active "
+                f"但正文开头含「{_DORMANT_MARKER}」，按契约以 frontmatter 为准",
+                file=sys.stderr,
+            )
         return status == "dormant"
 
-    non_empty = [line.strip() for line in body.splitlines() if line.strip()]
-    if not non_empty:
-        return False
-    idx = 1 if non_empty[0].startswith("# ") else 0
-    if idx >= len(non_empty):
-        return False
-    first_line = non_empty[idx]
-    candidate = first_line.lstrip("* ")
-    if not candidate.startswith(_DORMANT_MARKER):
-        return False
-    suffix = candidate[len(_DORMANT_MARKER):]
-    return not suffix or suffix[0] in {"*", " ", "（", "("}
+    return _body_has_dormant_marker(body)
 
 # Suno Style 段实测（原 music_composer/main.py post-write 兜底，随 CLI 壳瘦身
 # 收编为通用规则；凌晨四点 2026-07-25 实跑证实 runner 路径曾丢失该 audit 字段）。
