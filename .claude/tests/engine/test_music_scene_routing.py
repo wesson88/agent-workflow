@@ -1,0 +1,101 @@
+"""音乐域单工作流 scene 闭集路由与 4/5 件套汇编回归测试。"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / ".claude"))
+
+from engine import music_policy_bridge as mpb  # noqa: E402
+
+
+def _load_music_director():
+    script = REPO_ROOT / ".claude" / "skills" / "music_director" / "main.py"
+    spec = importlib.util.spec_from_file_location("music_director_scene_test", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class MusicSceneRoutingTests(unittest.TestCase):
+    def test_scene_and_mode_parsing_rejects_unfilled_templates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "创作简报.md"
+            brief.write_text(
+                "- 场景：vocal_song（人声歌曲）or instrumental（纯器乐）— 默认 vocal_song\n"
+                "- 模式：instrumental（无人声）or with vocals（含人声）— 默认 with vocals\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mpb.parse_brief_mode(brief), "unspecified")
+            self.assertEqual(mpb.parse_brief_scene(brief), "vocal_song")
+
+            brief.write_text("- **场景**：`short_video_bgm`\n- **模式**：`instrumental`\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_mode(brief), "instrumental")
+            self.assertEqual(mpb.parse_brief_scene(brief), "short_video_bgm")
+
+            # 旧简报无场景字段时按模式兜底
+            brief.write_text("- 模式：instrumental\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_scene(brief), "instrumental")
+
+    def test_resolve_project_music_scene_skip_vocal_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            proj_inputs = vault / "10-项目" / "music" / "demo" / "inputs"
+            proj_inputs.mkdir(parents=True)
+            brief = proj_inputs / "创作简报.md"
+
+            with patch.object(mpb, "VAULT_ROOT", vault):
+                # 1. 短视频纯音乐 -> 跳过作词/和声
+                brief.write_text("- 场景：short_video_bgm\n- 模式：instrumental\n", encoding="utf-8")
+                info = mpb.resolve_project_music_scene("demo")
+                self.assertEqual(info["scene"], "short_video_bgm")
+                self.assertTrue(info["skip_vocal_roles"])
+
+                # 2. 短视频人声流（显式 with vocals） -> 保留作词/和声
+                brief.write_text("- 场景：short_video_bgm\n- 模式：with vocals\n", encoding="utf-8")
+                info = mpb.resolve_project_music_scene("demo")
+                self.assertEqual(info["scene"], "short_video_bgm")
+                self.assertFalse(info["skip_vocal_roles"])
+
+                # 3. 常规人声歌曲 -> 保留作词/和声
+                brief.write_text("- 场景：vocal_song\n- 模式：with vocals\n", encoding="utf-8")
+                info = mpb.resolve_project_music_scene("demo")
+                self.assertFalse(info["skip_vocal_roles"])
+
+    def test_music_director_aggregation_uses_4_files_for_non_vocal_and_5_for_vocal(self):
+        md = _load_music_director()
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            proj_dir = vault / "10-项目" / "music" / "bgm_demo"
+            (proj_dir / "inputs").mkdir(parents=True)
+            brief = proj_dir / "inputs" / "创作简报.md"
+            (proj_dir / "创作 vision.md").write_text("# vision\n", encoding="utf-8")
+            for fname in ("Suno-prompt.md", "编曲-Suno补丁.md", "混音-Suno-retry补丁.md", "母带-Suno-retry补丁.md"):
+                (proj_dir / fname).write_text(f"# {fname}\n", encoding="utf-8")
+
+            def fake_resolve(rel, project):
+                return vault / rel
+
+            with patch.object(mpb, "VAULT_ROOT", vault), \
+                 patch.object(md, "resolve_path", side_effect=fake_resolve), \
+                 patch.dict("os.environ", {"AGENT_ROLE_OCCURRENCE": "2"}):
+                # 常规人声缺 和声-Suno补丁.md -> missing_upstream
+                brief.write_text("- 场景：vocal_song\n- 模式：with vocals\n", encoding="utf-8")
+                self.assertEqual(md._resolve_mode("bgm_demo"), "missing_upstream")
+                self.assertEqual(md._missing_aggregation_files("bgm_demo"), ["和声-Suno补丁.md"])
+
+                # 短视频纯音乐 4 件套齐全 -> 放行进入 aggregation
+                brief.write_text("- 场景：short_video_bgm\n- 模式：instrumental\n", encoding="utf-8")
+                self.assertEqual(md._resolve_mode("bgm_demo"), "aggregation")
+                ok, inputs = md._detect_aggregation_mode("bgm_demo")
+                self.assertTrue(ok)
+                self.assertNotIn("和声-Suno补丁.md", [p.name for p in inputs])
+
+
+if __name__ == "__main__":
+    unittest.main()

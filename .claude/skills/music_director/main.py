@@ -48,7 +48,11 @@ from engine import (
     resolve_path, VAULT_ROOT,
 )
 from engine.role_loader import load_role
-from engine.music_policy_bridge import resolve_project_music_policy, format_music_policy
+from engine.music_policy_bridge import (
+    resolve_project_music_policy,
+    resolve_project_music_scene,
+    format_music_policy,
+)
 from engine.wiring_audit import render_prompt_structure
 
 ROLE = "音乐总监"
@@ -74,7 +78,8 @@ _FIRST_PASS_OUTPUT_NAMES = ("创作 vision.md", "给制作人.md")
 # 本次是第几次出现（1 起）。本工作流里总监第 1 次 = 首次，第 2 次 = 汇编。
 _OCCURRENCE_ENV = "AGENT_ROLE_OCCURRENCE"
 
-# 汇编模式 5 必要文件（命中即进汇编模式）
+# 汇编模式必要文件：vocal_song 需 5 份齐全；非人声场景（instrumental / short_video_bgm / game_loop）
+# 豁免 和声-Suno补丁.md，4 份齐全即放行（依据 [[Suno-汇编次序]] v1.5.0）
 _AGGREGATION_REQUIRED = (
     "Suno-prompt.md",
     "编曲-Suno补丁.md",
@@ -82,6 +87,19 @@ _AGGREGATION_REQUIRED = (
     "混音-Suno-retry补丁.md",
     "母带-Suno-retry补丁.md",
 )
+_AGGREGATION_REQUIRED_INSTRUMENTAL = (
+    "Suno-prompt.md",
+    "编曲-Suno补丁.md",
+    "混音-Suno-retry补丁.md",
+    "母带-Suno-retry补丁.md",
+)
+
+
+def _required_aggregation_files(project: str) -> tuple[str, ...]:
+    scene_info = resolve_project_music_scene(project)
+    if scene_info["skip_vocal_roles"]:
+        return _AGGREGATION_REQUIRED_INSTRUMENTAL
+    return _AGGREGATION_REQUIRED
 
 
 def _measure_style_chars(output_files: dict[str, str]) -> tuple[str | None, int | None]:
@@ -122,13 +140,14 @@ def _validate_final_lyrics(output_files: dict[str, str], project: str) -> dict:
 
 
 def _detect_aggregation_mode(project: str) -> tuple[bool, list[Path]]:
-    """检测是否进汇编模式：5 必要文件全到位即进。
+    """检测是否进汇编模式：按项目 scene 决定 5 件套或 4 件套必齐。
 
     返回 (is_aggregation, aggregation_inputs)：
-    - aggregation_inputs 含 5 必要文件 + 创作 vision + 可选 take反馈
+    - aggregation_inputs 含必齐 Suno 文档 + 创作 vision + 可选 take反馈
     """
     base = f"10-项目/music/{project}"
-    required = [resolve_path(f"{base}/{fname}", project) for fname in _AGGREGATION_REQUIRED]
+    req_names = _required_aggregation_files(project)
+    required = [resolve_path(f"{base}/{fname}", project) for fname in req_names]
     if not all(p.exists() for p in required):
         return False, []
 
@@ -136,6 +155,10 @@ def _detect_aggregation_mode(project: str) -> tuple[bool, list[Path]]:
         resolve_path(f"{base}/创作 vision.md", project),
         resolve_path(f"{base}/inputs/take反馈.md", project),
     ]
+    if "和声-Suno补丁.md" not in req_names:
+        harmony_patch = resolve_path(f"{base}/和声-Suno补丁.md", project)
+        if harmony_patch.exists():
+            optional.insert(0, harmony_patch)
     inputs = required + [p for p in optional if p.exists()]
     return True, inputs
 
@@ -143,7 +166,7 @@ def _detect_aggregation_mode(project: str) -> tuple[bool, list[Path]]:
 def _missing_aggregation_files(project: str) -> list[str]:
     base = f"10-项目/music/{project}"
     return [
-        fname for fname in _AGGREGATION_REQUIRED
+        fname for fname in _required_aggregation_files(project)
         if not resolve_path(f"{base}/{fname}", project).exists()
     ]
 

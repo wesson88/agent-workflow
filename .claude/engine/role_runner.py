@@ -57,7 +57,11 @@ from common import (  # noqa: E402
 
 from .ability_loader import assemble_user_context  # noqa: E402
 from .media import MediaUnavailable, build_attachments, collect_media  # noqa: E402
-from .music_policy_bridge import resolve_project_music_policy, format_music_policy
+from .music_policy_bridge import (
+    resolve_project_music_policy,
+    resolve_project_music_scene,
+    format_music_policy,
+)
 
 # music 扇出 dormant 约定：只识别当前角色的显式状态。
 # 优先使用指令 frontmatter status: active/dormant；旧指令仅认正文首个非空行
@@ -795,6 +799,22 @@ def run_role(
     output_rels, fanout_dormant = _expand_fanout_outputs(
         role, output_rels, input_paths,
     )
+    # 音乐域单工作流 scene 路由：非人声场景自动将 作词 / 和声编写 并入 fanout_dormant，
+    # 走既有 dormant 存根机制，避免跳过节点触发下游 作曲/混音师 consume:fail
+    if role.domain == "music" and any("{role}" in p for p in role.outputs):
+        scene_info = resolve_project_music_scene(project)
+        if scene_info["skip_vocal_roles"]:
+            scene_dormant = {
+                name for name in ("作词", "和声编写")
+                if any(f"给{name}.md" in rel for rel in output_rels)
+            }
+            if scene_dormant:
+                fanout_dormant = set(fanout_dormant) | scene_dormant
+                print(
+                    f"[{role.name}] 场景路由 scene={scene_info['scene']}（mode={scene_info['mode']}）："
+                    f"自动将 {sorted(scene_dormant)} 标为 dormant",
+                    flush=True,
+                )
     if fanout_dormant:
         print(
             f"[{role.name}] 上游判 dormant：{sorted(fanout_dormant)}；"

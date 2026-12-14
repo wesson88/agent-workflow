@@ -7,6 +7,71 @@ from pathlib import Path
 
 from .config import VAULT_ROOT
 
+SCENE_VALUES = ("vocal_song", "instrumental", "short_video_bgm", "game_loop")
+NON_VOCAL_SCENES = frozenset({"instrumental", "short_video_bgm", "game_loop"})
+_BRIEF_MODE_LINE = re.compile(r"(?im)^\s*[-*]?\s*(?:\*\*)?模式(?:\*\*)?\s*[:：]\s*(.+?)\s*$")
+_BRIEF_SCENE_LINE = re.compile(r"(?im)^\s*[-*]?\s*(?:\*\*)?场景(?:\*\*)?\s*[:：]\s*(.+?)\s*$")
+_UNRESOLVED_MODE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|含人声|默认)")
+_UNRESOLVED_SCENE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|默认)")
+_INSTRUMENTAL_VAL_RE = re.compile(r"(?i)^[`*]*instrumental[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
+_WITH_VOCALS_VAL_RE = re.compile(r"(?i)^[`*]*with\s+vocals[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
+_SCENE_VAL_RE = re.compile(
+    r"(?i)^[`*]*(vocal_song|instrumental|short_video_bgm|game_loop)[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$"
+)
+
+
+def parse_brief_mode(brief_path: Path) -> str:
+    """解析创作简报 §9 模式字段（与 vault music-workbench 同口径）：
+    返回 'instrumental' / 'with_vocals' / 'unspecified'；拒绝未填模板分隔符。"""
+    if not brief_path.is_file():
+        return "unspecified"
+    text = brief_path.read_text(encoding="utf-8-sig", errors="replace")
+    match = _BRIEF_MODE_LINE.search(text)
+    if not match:
+        return "unspecified"
+    raw = match.group(1).strip()
+    if _UNRESOLVED_MODE_RE.search(raw):
+        return "unspecified"
+    if _INSTRUMENTAL_VAL_RE.match(raw):
+        return "instrumental"
+    if _WITH_VOCALS_VAL_RE.match(raw):
+        return "with_vocals"
+    return "unspecified"
+
+
+def parse_brief_scene(brief_path: Path) -> str:
+    """解析创作简报 §9 显式场景枚举（封闭 4 选 1）；未填或为未决模板时按模式兜底。"""
+    if brief_path.is_file():
+        text = brief_path.read_text(encoding="utf-8-sig", errors="replace")
+        match = _BRIEF_SCENE_LINE.search(text)
+        if match:
+            raw = match.group(1).strip()
+            if not _UNRESOLVED_SCENE_RE.search(raw):
+                val = _SCENE_VAL_RE.match(raw)
+                if val:
+                    return val.group(1).lower()
+    return "instrumental" if parse_brief_mode(brief_path) == "instrumental" else "vocal_song"
+
+
+def resolve_project_music_scene(project: str) -> dict:
+    """返回项目音乐场景路由信息：
+    - scene: vocal_song / instrumental / short_video_bgm / game_loop
+    - mode: instrumental / with_vocals / unspecified
+    - skip_vocal_roles: 非人声场景（且未显式声明 with vocals）时为 True，跳过/休眠作词与和声编写
+    """
+    brief = VAULT_ROOT / "10-项目/music" / project / "inputs/创作简报.md"
+    mode = parse_brief_mode(brief)
+    scene = parse_brief_scene(brief)
+    skip_vocal_roles = (mode == "instrumental") or (
+        scene in NON_VOCAL_SCENES and mode != "with_vocals"
+    )
+    return {
+        "scene": scene,
+        "mode": mode,
+        "skip_vocal_roles": skip_vocal_roles,
+        "brief": str(brief) if brief.is_file() else None,
+    }
+
 
 def resolve_project_music_policy(project: str) -> dict:
     script = VAULT_ROOT / "00-系统/可执行技能/lyrics-audit/scripts/music_policy.py"
