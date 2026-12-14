@@ -957,6 +957,15 @@ def run_role(
 
     from .frontmatter_links import check_frontmatter, normalize_frontmatter_links
     from .obsidian_io import atomic_write_text
+
+    # 扇出指令 frontmatter 硬校验（落盘前执行，违规不写入磁盘，见 vault frontmatter规范 §3.1）
+    if is_fanout_role:
+        fanout_problems = _validate_fanout_instructions(output_files, fanout_dormant)
+        for problem in fanout_problems:
+            print(f"[{role.name}] ❌ 扇出指令校验失败（未落盘）: {problem}", file=sys.stderr)
+        if fanout_problems:
+            return _fail(1, f"invalid_fanout_instruction_status: {fanout_problems}")
+
     written: list[str] = []
     fm_fixes: list[str] = []
     fm_problems: list[str] = []
@@ -982,14 +991,6 @@ def run_role(
     if rejected:
         report_rejected_outputs(role.name, rejected, output_rels)
         return _fail(1, f"undeclared_output_paths: {rejected}")
-
-    if is_fanout_role:
-        fanout_problems = _validate_fanout_instructions(output_files, fanout_dormant)
-        for problem in fanout_problems:
-            fm_problems.append(problem)
-            print(f"[{role.name}] ❌ 扇出指令校验失败: {problem}", file=sys.stderr)
-        if fanout_problems:
-            return _fail(1, f"invalid_fanout_instruction_status: {fanout_problems}")
 
     # capability 调用块（3c）：放在 FILE 产物落盘**之后** —— 角色交付物先安全，
     # 能力调用失败不该连累整轮。
