@@ -94,6 +94,54 @@ frontmatter 硬约束（写错**不会报错**，但 Obsidian / Dataview 会静�
 """
 
 
+_FANOUT_INSTRUCTION_RE = re.compile(r"(?:^|/)指令/给([^/]+)\.md$")
+_FANOUT_ALLOWED_STATUSES = frozenset({"active", "dormant"})
+
+
+def _validate_fanout_instructions(
+    output_files: dict[str, str],
+    fanout_dormant: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
+    """校验扇出指令文件（指令/给<角色>.md）的 frontmatter status 契约（见 vault frontmatter规范 §3.1）。
+
+    - 必填 `status`，封闭取值 `active` | `dormant`；
+    - 与 `fanout_dormant` 保持一致，防止漏标或误标 dormant 静默流入下游。
+    """
+    from .obsidian_io import split_frontmatter
+
+    problems: list[str] = []
+    for rel_resolved, content in output_files.items():
+        norm = _norm_rel(rel_resolved)
+        m = _FANOUT_INSTRUCTION_RE.search(norm)
+        if not m:
+            continue
+        target_role = m.group(1)
+        try:
+            meta, _ = split_frontmatter(content)
+        except Exception as exc:
+            problems.append(f"{rel_resolved} · frontmatter 无法解析：{exc}")
+            continue
+        if not isinstance(meta, dict):
+            problems.append(f"{rel_resolved} · 缺少合法 frontmatter 块（须含 status: active|dormant）")
+            continue
+        raw_status = meta.get("status")
+        status = str(raw_status).strip().lower() if raw_status is not None else ""
+        if status not in _FANOUT_ALLOWED_STATUSES:
+            problems.append(
+                f"{rel_resolved} · 缺少或非法 frontmatter status（须为 active 或 dormant，实际：{raw_status!r}）"
+            )
+            continue
+        if target_role in fanout_dormant and status != "dormant":
+            problems.append(
+                f"{rel_resolved} · 角色 {target_role} 已被判 dormant，指令须写 status: dormant（实际：{status}）"
+            )
+        elif target_role not in fanout_dormant and status == "dormant":
+            problems.append(
+                f"{rel_resolved} · 角色 {target_role} 未在 dormant 清单中，指令误标 status: dormant"
+            )
+    return problems
+
+
 def _body_has_dormant_marker(body: str) -> bool:
     non_empty = [line.strip() for line in body.splitlines() if line.strip()]
     if not non_empty:
@@ -934,6 +982,14 @@ def run_role(
     if rejected:
         report_rejected_outputs(role.name, rejected, output_rels)
         return _fail(1, f"undeclared_output_paths: {rejected}")
+
+    if is_fanout_role:
+        fanout_problems = _validate_fanout_instructions(output_files, fanout_dormant)
+        for problem in fanout_problems:
+            fm_problems.append(problem)
+            print(f"[{role.name}] ❌ 扇出指令校验失败: {problem}", file=sys.stderr)
+        if fanout_problems:
+            return _fail(1, f"invalid_fanout_instruction_status: {fanout_problems}")
 
     # capability 调用块（3c）：放在 FILE 产物落盘**之后** —— 角色交付物先安全，
     # 能力调用失败不该连累整轮。
