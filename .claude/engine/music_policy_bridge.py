@@ -11,10 +11,10 @@ SCENE_VALUES = ("vocal_song", "instrumental", "short_video_bgm", "game_loop")
 NON_VOCAL_SCENES = frozenset({"instrumental", "short_video_bgm", "game_loop"})
 _BRIEF_MODE_LINE = re.compile(r"(?im)^\s*[-*]?\s*(?:\*\*)?模式(?:\*\*)?\s*[:：]\s*(.+?)\s*$")
 _BRIEF_SCENE_LINE = re.compile(r"(?im)^\s*[-*]?\s*(?:\*\*)?场景(?:\*\*)?\s*[:：]\s*(.+?)\s*$")
-_UNRESOLVED_MODE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|含人声|默认)")
+_UNRESOLVED_MODE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|默认)")
 _UNRESOLVED_SCENE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|默认)")
 _INSTRUMENTAL_VAL_RE = re.compile(r"(?i)^[`*]*instrumental[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
-_WITH_VOCALS_VAL_RE = re.compile(r"(?i)^[`*]*with\s+vocals[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
+_WITH_VOCALS_VAL_RE = re.compile(r"(?i)^[`*]*(?:with\s+vocals|含人声)[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
 _SCENE_VAL_RE = re.compile(
     r"(?i)^[`*]*(vocal_song|instrumental|short_video_bgm|game_loop)[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$"
 )
@@ -40,16 +40,19 @@ def parse_brief_mode(brief_path: Path) -> str:
 
 
 def parse_brief_scene(brief_path: Path) -> str:
-    """解析创作简报 §9 显式场景枚举（封闭 4 选 1）；未填或为未决模板时按模式兜底。"""
+    """解析创作简报 §9 显式场景枚举（封闭 4 选 1）；未填或为未决模板时按模式兜底，非法值直接报错。"""
     if brief_path.is_file():
         text = brief_path.read_text(encoding="utf-8-sig", errors="replace")
         match = _BRIEF_SCENE_LINE.search(text)
         if match:
             raw = match.group(1).strip()
-            if not _UNRESOLVED_SCENE_RE.search(raw):
+            if raw and not _UNRESOLVED_SCENE_RE.search(raw):
                 val = _SCENE_VAL_RE.match(raw)
                 if val:
                     return val.group(1).lower()
+                raise ValueError(
+                    f"创作简报 场景 字段值非法：{raw!r}（允许值：{', '.join(SCENE_VALUES)}）"
+                )
     return "instrumental" if parse_brief_mode(brief_path) == "instrumental" else "vocal_song"
 
 

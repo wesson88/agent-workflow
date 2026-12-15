@@ -108,3 +108,13 @@ def test_validate_fanout_instructions_requires_explicit_status_and_matches_dorma
     assert len(errs) == 2
     assert any("作词" in e and "须写 status: dormant" in e for e in errs)
     assert any("作曲" in e and "误标 status: dormant" in e for e in errs)
+
+    # status 与正文首行标记不一致（双向拦截）
+    body_mismatch = {
+        "10-项目/music/demo/指令/给作词.md": "---\nrole: 作词\nstatus: dormant\n---\n\n# 给作词\n纯音乐项目。\n",
+        "10-项目/music/demo/指令/给作曲.md": "---\nrole: 作曲\nstatus: active\n---\n\n**本项目状态：dormant**\n",
+    }
+    errs = _validate_fanout_instructions(body_mismatch, fanout_dormant={"作词"})
+    assert len(errs) == 2
+    assert any("作词" in e and "缺少" in e for e in errs)
+    assert any("作曲" in e and "冲突" in e for e in errs)

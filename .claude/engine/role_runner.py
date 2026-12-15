@@ -117,7 +117,7 @@ def _validate_fanout_instructions(
             continue
         target_role = m.group(1)
         try:
-            meta, _ = split_frontmatter(content)
+            meta, body = split_frontmatter(content)
         except Exception as exc:
             problems.append(f"{rel_resolved} · frontmatter 无法解析：{exc}")
             continue
@@ -135,9 +135,20 @@ def _validate_fanout_instructions(
             problems.append(
                 f"{rel_resolved} · 角色 {target_role} 已被判 dormant，指令须写 status: dormant（实际：{status}）"
             )
+            continue
         elif target_role not in fanout_dormant and status == "dormant":
             problems.append(
                 f"{rel_resolved} · 角色 {target_role} 未在 dormant 清单中，指令误标 status: dormant"
+            )
+            continue
+        has_marker = _body_has_dormant_marker(body)
+        if status == "dormant" and not has_marker:
+            problems.append(
+                f"{rel_resolved} · frontmatter 为 status: dormant，但正文首行缺少「{_DORMANT_MARKER}」双写标记（违反 frontmatter规范 §3.1）"
+            )
+        elif status == "active" and has_marker:
+            problems.append(
+                f"{rel_resolved} · frontmatter 为 status: active，但正文开头含冲突的「{_DORMANT_MARKER}」标记"
             )
     return problems
 

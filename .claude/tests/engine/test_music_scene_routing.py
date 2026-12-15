@@ -56,11 +56,23 @@ class MusicSceneRoutingTests(unittest.TestCase):
                 self.assertEqual(info["scene"], "short_video_bgm")
                 self.assertTrue(info["skip_vocal_roles"])
 
-                # 2. 短视频人声流（显式 with vocals） -> 保留作词/和声
+                # 2. 短视频人声流（显式 with vocals 或中文 含人声） -> 保留作词/和声
                 brief.write_text("- 场景：short_video_bgm\n- 模式：with vocals\n", encoding="utf-8")
                 info = mpb.resolve_project_music_scene("demo")
                 self.assertEqual(info["scene"], "short_video_bgm")
                 self.assertFalse(info["skip_vocal_roles"])
+
+                brief.write_text("- 场景：short_video_bgm\n- 模式：含人声\n", encoding="utf-8")
+                info_zh = mpb.resolve_project_music_scene("demo")
+                self.assertEqual(info_zh["scene"], "short_video_bgm")
+                self.assertEqual(info_zh["mode"], "with_vocals")
+                self.assertFalse(info_zh["skip_vocal_roles"])
+
+                # 2b. 非法场景枚举值直接报错（fail-closed）
+                for bad_scene in ("podcast", "短视频 BGM"):
+                    brief.write_text(f"- 场景：{bad_scene}\n- 模式：instrumental\n", encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        mpb.parse_brief_scene(brief)
 
                 # 3. 常规人声歌曲 -> 保留作词/和声
                 brief.write_text("- 场景：vocal_song\n- 模式：with vocals\n", encoding="utf-8")
