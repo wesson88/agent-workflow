@@ -423,6 +423,14 @@ def load_genre_skill_block(
         dedup_hits = kept
 
     keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
+    if domain == "music" and genres and not wikilink_loaded:
+        mechanism = "genre_skill_fallback" if keyword_loaded else "genre_skill_missing"
+        msg = (
+            f"未收到显式技能链接；本轮靠 keyword 装载 {len(keyword_loaded)} 张技能"
+            f"（流派：{sorted(genres)}）。请核对上游 vision/指令是否点名本角色所需技能"
+        )
+        print(f"[load_genre_skill_block:{role_name}] ⚠️ {msg}", file=sys.stderr)
+        _warn_audit(mechanism, role_name, msg)
     keyword_body = ""
     if keyword_block:
         idx = keyword_block.find("=== Skill")
@@ -822,6 +830,13 @@ def load_genre_primitive_block(
     ordered: list[tuple] = [(p, "wikilink") for p in explicit]
     ordered += [(m.path, f"auto-trigger:{m.reason}") for m in hits]
     if not ordered:
+        if domain == "music" and role_name == "音乐总监":
+            msg = (
+                "未命中有效 primitive_refs，也无流派关键词命中；"
+                "请核对简报 §3，融合或缩写流派显式引用已登记的 F-* 原语"
+            )
+            print(f"[load_genre_primitive_block:{role_name}] ⚠️ {msg}", file=sys.stderr)
+            _warn_audit("genre_primitive_missing", role_name, msg)
         return "", "双路径均空（简报未点名 primitive_refs，且无流派 keyword 命中）"
 
     # ── 渲染 + 独立预算 ──────────────────────────────────────

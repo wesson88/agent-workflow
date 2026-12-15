@@ -23,6 +23,19 @@ def _load_music_director():
 
 
 class MusicSceneRoutingTests(unittest.TestCase):
+    def test_mode_terminal_punctuation_preserves_explicit_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "创作简报.md"
+            brief.write_text("- 模式：`instrumental`。\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_mode(brief), "instrumental")
+            self.assertEqual(mpb.parse_brief_scene(brief), "instrumental")
+
+            brief.write_text("- 模式：instrumental。\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_mode(brief), "instrumental")
+
+            brief.write_text("- 场景：game_loop\n- 模式：with vocals.\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_mode(brief), "with_vocals")
+
     def test_scene_and_mode_parsing_rejects_unfilled_templates(self):
         with tempfile.TemporaryDirectory() as tmp:
             brief = Path(tmp) / "创作简报.md"

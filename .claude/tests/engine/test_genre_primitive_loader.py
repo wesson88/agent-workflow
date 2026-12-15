@@ -257,6 +257,21 @@ class TestDualPath:
         block, hint = al.load_genre_primitive_block("音乐总监", "写一首歌")
         assert block == "" and "双路径均空" in hint
 
+    def test_无原语命中写入可追踪提示(self, music_root, monkeypatch):
+        _prim(music_root, "电子", kw2="电子音乐")
+        warnings = []
+        monkeypatch.setattr(al, "_warn_audit", lambda *args: warnings.append(args))
+
+        block, hint = al.load_genre_primitive_block("音乐总监", "EDM 舞曲")
+
+        assert block == "" and "双路径均空" in hint
+        assert any(
+            mechanism == "genre_primitive_missing"
+            and role == "音乐总监"
+            and "primitive_refs" in detail
+            for mechanism, role, detail in warnings
+        )
+
 
 class TestSectionSelection:
     """按章节选取，不整份截断。"""
@@ -737,6 +752,30 @@ class TestGenreGate:
         assert "嘻哈" not in block and "雷鬼" not in block
         assert "gated=4" in hint
         assert "流派闸门" in capsys.readouterr().err
+
+    def test_只有关键词兜底时留下技能点名提示(self, vault, monkeypatch):
+        warnings = []
+        monkeypatch.setattr(al, "_warn_audit", lambda *args: warnings.append(args))
+
+        block, hint = al.load_genre_skill_block("编曲", "写一首民谣")
+        assert "Ar1-民谣" in block and "wikilink=0" in hint
+        assert any(
+            mechanism == "genre_skill_fallback"
+            and role == "编曲"
+            and "显式技能链接" in detail
+            for mechanism, role, detail in warnings
+        )
+
+        warnings.clear()
+        al.load_genre_skill_block("编曲", "写一首民谣", "参考 [[Ar1-民谣-技能1]]")
+        assert not any(mechanism == "genre_skill_fallback" for mechanism, _, _ in warnings)
+
+        warnings.clear()
+        import engine
+        monkeypatch.setattr(engine, "discover_role_skills_scored", lambda *args: [])
+        block, hint = al.load_genre_skill_block("编曲", "写一首民谣")
+        assert block == "" and "双路径均空" in hint
+        assert any(mechanism == "genre_skill_missing" for mechanism, _, _ in warnings)
 
     def test_雷鬼不声明裸Roots所以不进闸门集(self, vault):
         """真 vault 里 F-雷鬼 只声明 `Roots Reggae`，而 25 张雷鬼技能声明裸

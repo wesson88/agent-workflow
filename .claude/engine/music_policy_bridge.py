@@ -13,8 +13,8 @@ _BRIEF_MODE_LINE = re.compile(r"(?im)^\s*[-*]?\s*(?:\*\*)?模式(?:\*\*)?\s*[:�
 _BRIEF_SCENE_LINE = re.compile(r"(?im)^\s*[-*]?\s*(?:\*\*)?场景(?:\*\*)?\s*[:：]\s*(.+?)\s*$")
 _UNRESOLVED_MODE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|默认)")
 _UNRESOLVED_SCENE_RE = re.compile(r"(?i)(?:\bor\b|/|[{}\[\]]|默认)")
-_INSTRUMENTAL_VAL_RE = re.compile(r"(?i)^[`*]*instrumental[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
-_WITH_VOCALS_VAL_RE = re.compile(r"(?i)^[`*]*(?:with\s+vocals|含人声)[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$")
+_INSTRUMENTAL_VAL_RE = re.compile(r"(?i)^[`*]*instrumental[`*]*(?:\s*(?:[（(][^）)]*[）)])?(?:\s*[。.])?\s*)$")
+_WITH_VOCALS_VAL_RE = re.compile(r"(?i)^[`*]*(?:with\s+vocals|含人声)[`*]*(?:\s*(?:[（(][^）)]*[）)])?(?:\s*[。.])?\s*)$")
 _SCENE_VAL_RE = re.compile(
     r"(?i)^[`*]*(vocal_song|instrumental|short_video_bgm|game_loop)[`*]*(?:\s*(?:[（(][^）)]*[）)])?\s*)$"
 )
