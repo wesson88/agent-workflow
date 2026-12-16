@@ -24,6 +24,17 @@ legacy_advisory_roles: []
 contracts:
   - role: 音乐总监
     skill_dir: music_director
+    artifact: 艺术审定稿
+    expected_lint: music_artistic_review
+    require_blocking: true
+    prompt_structure: |
+      首行写「审定：通过」或「审定：退修」，正文给出歌词、段落、声部和创作红线的裁决依据。
+    sample_content: |
+      审定：通过
+      副歌保留男女群声应答，符合简报的情绪递进要求。
+
+  - role: Suno汇编器
+    skill_dir: suno_compiler
     artifact: final-Suno-prompt
     expected_lint: music_final_suno_prompt
     require_blocking: true
@@ -70,6 +81,7 @@ contracts:
       - `project_type: backend-only` — CLI / 库 / 工具 / 数据管线 / 后台 job / API-only 服务（无浏览器或移动端 UI）
       - `project_type: frontend-only` — 静态站 / 纯前端 SPA / 浏览器扩展（无服务端业务逻辑）
       - `project_type: full-stack` — 同时含前端 UI 与后端服务
+      各项以 T 编号开头，写明任务描述和「验收标准」。
     sample_content: |
       ---
       type: tech-lead-brief
@@ -80,7 +92,7 @@ contracts:
 
       # 给技术主管
 
-      - T01：实现核心 API 与单测（role: 后端，estimate_hours: 3，depends_on: []）
+      - T01：实现核心 API 与单测（role: 后端，estimate_hours: 3，depends_on: []），验收标准：用例通过。
 
   - role: 技术主管
     skill_dir: technical_lead
@@ -88,7 +100,7 @@ contracts:
     expected_lint: se_backend_index
     require_blocking: true
     prompt_structure: |
-      - 输出单个合法 JSON 块，包含 `tasks` 数组（每项含 `id`、`title`、`summary`、`estimate_hours`、`depends_on`）；无业务时返回 `{"tasks": [], "skip_reason": "..."}`。
+      - 输出单个合法 JSON 块，包含 `tasks` 数组（每项含 `id`、`title`、`summary`、`estimate_hours`、`depends_on`）；无业务时必须提供具体理由，返回 `{"tasks": [], "skip_reason": "..."}`。
       - 引擎模板据此渲染 `给后端-索引.md`（必含 `## 任务清单` 与 `| id | 标题 | 工时(h) | depends_on |` 表格，或显式跳过说明）。
     sample_content: |
       # 给后端-索引
@@ -107,7 +119,7 @@ contracts:
     expected_lint: se_api_contract
     require_blocking: true
     prompt_structure: |
-      - 每个接口写明：HTTP 方法 + 路径 + 请求字段 + 响应字段 + 错误码（无 HTTP 接口的纯 CLI/库项目须显式写明「无 API」）
+      - 每个 HTTP 接口单独起段，首行写方法与路径，接着逐项写明「请求」「响应」「错误码」及具体内容（无 HTTP 接口的纯 CLI/库项目须显式写明「无 API」）
       - 鉴权方式与通用错误格式各一节
     sample_content: |
       # API契约

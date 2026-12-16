@@ -271,13 +271,13 @@ def invoke_role(
 
     # 产物注册表 v0.3/v0.4/v0.5：产出端检查（warn 打日志；fail 降 success → failed，rc=-4）
     if rc == 0:
+        options = {}
         if inv.contract_overrides:
-            check_mode, produce_issues = run_check(
-                "produce", inv.role, inv.project,
-                contract_overrides=inv.contract_overrides, module_id=inv.module_id,
-            )
-        else:
-            check_mode, produce_issues = run_check("produce", inv.role, inv.project)
+            options.update(contract_overrides=inv.contract_overrides, module_id=inv.module_id)
+        occurrence = inv.extra_env.get("AGENT_ROLE_OCCURRENCE")
+        if occurrence:
+            options["occurrence"] = occurrence
+        check_mode, produce_issues = run_check("produce", inv.role, inv.project, **options)
         if produce_issues and check_mode == "fail":
             status = "failed"
             rc = -4

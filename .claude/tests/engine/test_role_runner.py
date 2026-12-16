@@ -332,7 +332,7 @@ class TestSunoStyleMeasurement:
         import engine.role_runner as rr
 
         assert rr._SUNO_STYLE_HARD_LIMIT == 1000
-        src = _P(rr.__file__).parent.parent / "skills" / "music_director" / "main.py"
+        src = _P(rr.__file__).parent.parent / "skills" / "suno_compiler" / "main.py"
         text = src.read_text(encoding="utf-8")
         assert "_SUNO_STYLE_HARD_LIMIT" in text
         code = [ln for ln in text.split("\n")

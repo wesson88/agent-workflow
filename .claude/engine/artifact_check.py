@@ -44,12 +44,26 @@ from pathlib import Path
 from typing import Callable
 
 from .config import VAULT_ROOT
+from .se_contracts import (
+    lint_api as _lint_se_api_contract,
+    lint_index as _lint_se_backend_index,
+    lint_brief as _lint_se_tech_lead_brief,
+)
 
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]+\}")
 
 _MODE_ENV = "AGENT_ARTIFACT_CHECK"
 _VALID_MODES = ("off", "warn", "fail")
 _DEFAULT_MODE = "fail"  # v0.4 全量化（2026-07-19）；escape hatch：warn / off
+
+
+def artistic_review_issues(content: str, **_) -> list[str]:
+    lines = content.strip().splitlines()
+    if not lines or lines[0] != "审定：通过":
+        return ["艺术审定稿尚未通过"]
+    if not any(line.strip() for line in lines[1:]):
+        return ["艺术审定稿缺少裁决依据"]
+    return []
 
 
 def _lint_music_final_suno_prompt(
@@ -92,79 +106,10 @@ def _lint_music_final_suno_prompt(
     return issues
 
 
-_VALID_PROJECT_TYPES = frozenset({"backend-only", "frontend-only", "full-stack"})
-_SE_API_ENDPOINT_RE = re.compile(
-    r"\b(?:GET|POST|PUT|DELETE|PATCH)\b|/[A-Za-z0-9_./{}-]+|端点|接口|endpoint",
-    re.IGNORECASE,
-)
-_SE_NO_API_RE = re.compile(r"无\s*API|无\s*HTTP|纯\s*CLI|仅\s*CLI|无对外接口", re.IGNORECASE)
-
-
-def _lint_se_tech_lead_brief(
-    content: str,
-    *,
-    project: str | None = None,
-    path: Path | None = None,
-) -> list[str]:
-    """架构师产物 `给技术主管.md` 结构校验：frontmatter 必含合法 project_type，正文非空。"""
-    from .obsidian_io import split_frontmatter
-
-    issues: list[str] = []
-    fm, body = split_frontmatter(content)
-    if not isinstance(fm, dict) or not fm:
-        issues.append("缺少 YAML frontmatter（必须包含 project_type）")
-    else:
-        pt = str(fm.get("project_type", "")).strip()
-        if pt not in _VALID_PROJECT_TYPES:
-            issues.append(
-                f"frontmatter.project_type={pt!r} 非法，必须为 {sorted(_VALID_PROJECT_TYPES)} 之一"
-            )
-    if not (body or "").strip():
-        issues.append("正文为空，缺少任务清单")
-    return issues
-
-
-def _lint_se_backend_index(
-    content: str,
-    *,
-    project: str | None = None,
-    path: Path | None = None,
-) -> list[str]:
-    """技术主管产物 `给后端-索引.md` 结构校验：含任务清单表或显式跳过说明。"""
-    text = (content or "").strip()
-    if not text:
-        return ["给后端-索引.md 内容为空"]
-    if any(marker in text for marker in ("无后端业务", "跳过", "skip_reason", "总工时：0 h")):
-        return []
-    issues: list[str] = []
-    if "## 任务清单" not in text:
-        issues.append("缺少 `## 任务清单` 章节")
-    if not re.search(r"^\|\s*id\s*\|", text, re.MULTILINE | re.IGNORECASE):
-        issues.append("缺少标准任务表格表头（`| id | ... |`）")
-    return issues
-
-
-def _lint_se_api_contract(
-    content: str,
-    *,
-    project: str | None = None,
-    path: Path | None = None,
-) -> list[str]:
-    """后端工程师产物 `API契约.md` 结构校验：含标题及接口定义（或显式无 API 说明）。"""
-    text = (content or "").strip()
-    if not text:
-        return ["API契约.md 内容为空"]
-    issues: list[str] = []
-    if not re.search(r"^#\s+\S", text, re.MULTILINE):
-        issues.append("缺少 Markdown 标题")
-    if not _SE_API_ENDPOINT_RE.search(text) and not _SE_NO_API_RE.search(text):
-        issues.append("未发现 HTTP 方法/端点定义，也未显式说明无 API")
-    return issues
-
-
 # lint 名 → (content -> 问题列表) 或 (content, *, project, path -> 问题列表)。
 # 条目 frontmatter `lint:` 引用这里的键；`lint_blocking: true` 时问题进 blocking。
 _LINTS: dict[str, Callable[..., list[str]]] = {
+    "music_artistic_review": artistic_review_issues,
     "music_final_suno_prompt": _lint_music_final_suno_prompt,
     "se_tech_lead_brief": _lint_se_tech_lead_brief,
     "se_backend_index": _lint_se_backend_index,
@@ -365,6 +310,7 @@ def run_check(
     *,
     contract_overrides: dict | None = None,
     module_id: str | None = None,
+    occurrence: str | None = None,
 ) -> tuple[str, list[str]]:
     """invoke_role 接线入口。返回 (mode, blocking 缺口)；off 或角色无声明 → 空。
 
@@ -405,6 +351,13 @@ def run_check(
                 ids, optional = role.consumes, role.optional_consumes
             else:
                 ids, optional = role.produces, role.optional_produces
+                # 音乐制作模板中总监首次交方向，第二次才交审定稿。
+                # 无出现序号的独立调用沿用完整校验，不能全局豁免可选产物。
+                if role.name == "音乐总监":
+                    if occurrence == "1":
+                        ids = tuple(a for a in ids if a not in {"艺术审定稿", "反馈分诊"})
+                    elif occurrence == "2":
+                        optional = optional - {"艺术审定稿"}
             blocking, advisory = _gaps(
                 role.name, ids, project, phase=phase, optional=optional
             )

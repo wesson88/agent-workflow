@@ -15,7 +15,7 @@ from engine import music_policy_bridge as mpb  # noqa: E402
 
 
 def _load_music_director():
-    script = REPO_ROOT / ".claude" / "skills" / "music_director" / "main.py"
+    script = REPO_ROOT / ".claude" / "skills" / "suno_compiler" / "main.py"
     spec = importlib.util.spec_from_file_location("music_director_scene_test", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -99,6 +99,7 @@ class MusicSceneRoutingTests(unittest.TestCase):
             proj_dir = vault / "10-项目" / "music" / "bgm_demo"
             (proj_dir / "inputs").mkdir(parents=True)
             brief = proj_dir / "inputs" / "创作简报.md"
+            (proj_dir / "艺术审定稿.md").write_text("审定：通过", encoding="utf-8")
             (proj_dir / "创作 vision.md").write_text("# vision\n", encoding="utf-8")
             for fname in ("Suno-prompt.md", "编曲-Suno补丁.md", "混音-Suno-retry补丁.md", "母带-Suno-retry补丁.md"):
                 (proj_dir / fname).write_text(f"# {fname}\n", encoding="utf-8")
@@ -111,12 +112,12 @@ class MusicSceneRoutingTests(unittest.TestCase):
                  patch.dict("os.environ", {"AGENT_ROLE_OCCURRENCE": "2"}):
                 # 常规人声缺 和声-Suno补丁.md -> missing_upstream
                 brief.write_text("- 场景：vocal_song\n- 模式：with vocals\n", encoding="utf-8")
-                self.assertEqual(md._resolve_mode("bgm_demo"), "missing_upstream")
+                self.assertEqual(md._detect_aggregation_mode("bgm_demo")[0], False)
                 self.assertEqual(md._missing_aggregation_files("bgm_demo"), ["和声-Suno补丁.md"])
 
                 # 短视频纯音乐 4 件套齐全 -> 放行进入 aggregation
                 brief.write_text("- 场景：short_video_bgm\n- 模式：instrumental\n", encoding="utf-8")
-                self.assertEqual(md._resolve_mode("bgm_demo"), "aggregation")
+                self.assertEqual(md._detect_aggregation_mode("bgm_demo")[0], True)
                 ok, inputs = md._detect_aggregation_mode("bgm_demo")
                 self.assertTrue(ok)
                 self.assertNotIn("和声-Suno补丁.md", [p.name for p in inputs])

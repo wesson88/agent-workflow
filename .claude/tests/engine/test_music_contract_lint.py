@@ -33,6 +33,7 @@ MUSIC_DIR = "00-系统/角色基因/music"
 # 8 ship 音乐角色 → skill 目录映射（W3 P0c 收尾后冻结；新 ship 角色更新此映射）
 SHIP_ROLE_TO_SKILL = {
     "音乐总监": "music_director",
+    "Suno汇编器": "suno_compiler",
     "制作人": "music_producer",
     "作词": "music_lyricist",
     "作曲": "music_composer",

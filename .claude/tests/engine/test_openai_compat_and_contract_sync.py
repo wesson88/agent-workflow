@@ -198,7 +198,7 @@ class TestOpenAICompatGuards:
 class TestMusicDirectorContractAlignment:
     def test_aggregation_uses_registered_structure_in_actual_prompt(self, tmp_path, monkeypatch):
         from engine import wiring_audit
-        from music_director import main as director
+        from suno_compiler import main as director
 
         captured = []
         monkeypatch.setattr(director, "build_system_prompt", lambda *a, **kw: "system")
@@ -240,7 +240,7 @@ class TestMusicDirectorContractAlignment:
 
     def test_aggregation_prompt_matches_three_field_contract(self):
         src = (
-            Path(__file__).resolve().parents[2] / "skills" / "music_director" / "main.py"
+            Path(__file__).resolve().parents[2] / "skills" / "suno_compiler" / "main.py"
         ).read_text(encoding="utf-8")
         assert "Vocal + No-list 不可删" not in src
         assert "render_prompt_structure" in src
@@ -307,6 +307,8 @@ class TestMusicDirectorContractAlignment:
             fn = artifact_check._LINTS.get(lint_name)
             assert fn is not None, f"契约 lint '{lint_name}' 未在 _LINTS 注册"
             sample_path = tmp_path / f"{entry['artifact']}.md"
+            if lint_name == "se_backend_index":
+                (tmp_path / "给后端-T01.md").write_text("# 实现用户登录接口", encoding="utf-8")
             sample_path.write_text(sample_text, encoding="utf-8")
             issues = fn(sample_text, project="contract-test", path=sample_path)
             assert issues == [], f"{entry['role']}/{entry['artifact']} 契约样例未通过 {lint_name}：{issues}"

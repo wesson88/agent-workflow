@@ -119,7 +119,8 @@ class TestRoleOccurrences:
         steps = load_workflow("音乐制作").steps
         occ = _role_occurrences(steps)
         sliced = _slice_steps(steps, "编曲", None)
-        assert occ.get(id(sliced[-1])) == 2
+        assert [s.role for s in sliced[-2:]] == ["音乐总监", "Suno汇编器"]
+        assert occ.get(id(sliced[-2])) == 2
 
     def test_同字段的两个step不撞键(self):
         steps = tuple(WorkflowStep.from_yaml("音乐总监") for _ in range(2))
@@ -128,8 +129,7 @@ class TestRoleOccurrences:
 
 
 # ── 二 / 三b · 总监 main.py ──────────────────────────────────
-_AGG = ("Suno-prompt.md", "编曲-Suno补丁.md", "和声-Suno补丁.md",
-        "混音-Suno-retry补丁.md", "母带-Suno-retry补丁.md")
+_AGG = ("曲作.md", "编曲方案.md", "词作.md", "和声谱.md", "inputs/创作简报.md", "创作 vision.md")
 
 
 @pytest.fixture()
@@ -157,6 +157,7 @@ def _touch(root: Path, project: str, names) -> None:
     base = root / "10-项目" / "music" / project
     base.mkdir(parents=True, exist_ok=True)
     for n in names:
+        (base / n).parent.mkdir(parents=True, exist_ok=True)
         (base / n).write_text("x", encoding="utf-8")
 
 
@@ -176,11 +177,11 @@ class TestDirectorResolveMode:
     def test_信号2且齐全进汇编(self, director, monkeypatch):
         _touch(director._root, "p", _AGG)
         monkeypatch.setenv(director._OCCURRENCE_ENV, "2")
-        assert director._resolve_mode("p") == "aggregation"
+        assert director._resolve_mode("p") == "review"
 
     @pytest.mark.parametrize("files, expected", [
         ((), "first_pass"),
-        (_AGG, "aggregation"),
+        (_AGG, "review"),
         (_AGG[:4] + ("创作 vision.md",), "missing_upstream"),
     ])
     def test_无信号按文件推断_分不清就停(self, director, files, expected):
@@ -199,8 +200,8 @@ class TestDirectorResolveMode:
                             lambda *a: pytest.fail("缺件时不该调 LLM"))
         assert director.main() == 1
         audit = director._state["audit"][-1]
-        assert audit["error"] == "aggregation_upstream_missing"
-        assert audit["missing"] == ["母带-Suno-retry补丁.md"]
+        assert audit["error"] == "review_upstream_missing"
+        assert audit["missing"] == ["创作简报.md"]
 
 
 class TestDirectorFirstPassOutputs:
@@ -218,7 +219,7 @@ class TestDirectorFirstPassOutputs:
             rule_refs=[],
         )
         for name, val in {
-            "build_system_prompt": lambda *a, **k: "sys",
+            "build_system_prompt": lambda *a, **k: ("sys", ""),
             "read_input_files": lambda paths: "ctx",
             "load_rule_block": lambda refs: ("", "-"),
             "load_genre_primitive_block": lambda *a: ("", "-"),

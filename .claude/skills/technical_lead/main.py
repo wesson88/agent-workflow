@@ -42,10 +42,9 @@ from engine.llm import call_llm
 from engine.config import UTILITY_MODEL, ROLE_FALLBACK_MODEL
 from engine.ability_loader import _record_skill_block_receipt
 from engine.wikilink import parse_wikilinks
+from engine.se_contracts import PROJECT_TYPES as _VALID_PROJECT_TYPES, TASK_ROW as _INDEX_TASK_ROW_RE
 
 ROLE = "技术主管"
-
-_VALID_PROJECT_TYPES = ("backend-only", "frontend-only", "full-stack")
 
 # 脑暴笔记轮次标题：`### 第 N 轮 · 角色名`
 _ROUND_HEADING_RE = re.compile(r"^### 第\s*(\d+)\s*轮\b", re.MULTILINE)
@@ -817,10 +816,6 @@ def _run_module_manifest_mode(
     return 0
 
 
-# 索引表里的任务行：`| T01 | 标题 | 3 | — |`（也吃 T03a 这类带字母后缀的）
-_INDEX_TASK_ROW_RE = re.compile(r"^\|\s*(T\d+[a-z]?)\s*\|", re.MULTILINE)
-
-
 def _verify_task_index_completeness(
     output_files: dict, side: str
 ) -> tuple[list[str], list[str]]:
@@ -996,10 +991,12 @@ def main() -> int:
         "**本次只输出后端任务文件**，不要输出任何前端内容。\n"
         "每个任务单独一个 FILE 块，按编号命名：\n"
         f"  `10-项目/{project}/指令/给后端-T01.md`、`给后端-T02.md` ...\n\n"
+        "另交后端索引，列出每张任务卡。索引含 ## 任务清单 和表头 | id | 标题 | 工时(h) | depends_on |，"
+        "每行首列为任务编号，索引不重复任务详情。\n"
         "**无后端业务时的合法出口**：如果项目本身无服务端业务"
         "（静态站 / 纯前端 SPA / 浏览器扩展），\n"
         f"允许只输出一份 `10-项目/{project}/指令/给后端-索引.md`，内容首行写 `# 无后端任务`，\n"
-        "并简述判定理由（≤ 100 字）。**不要凑后端任务**。\n"
+        "下一行按「判定理由：具体原因」填写。**不要凑后端任务**。\n"
         + render_required_outputs([f"10-项目/{project}/指令/给后端-索引.md"])
     )
 

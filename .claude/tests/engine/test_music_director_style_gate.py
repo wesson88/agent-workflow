@@ -26,7 +26,7 @@ def director(monkeypatch, tmp_path):
     """加载 music_director.main，把落盘 / 状态 / audit 全部接管。"""
     sys.path.insert(0, str(_SKILLS))
     spec = importlib.util.spec_from_file_location(
-        "md_main_under_test", _SKILLS / "music_director" / "main.py")
+        "md_main_under_test", _SKILLS / "suno_compiler" / "main.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
