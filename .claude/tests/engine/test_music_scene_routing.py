@@ -121,6 +121,20 @@ class MusicSceneRoutingTests(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertNotIn("和声-Suno补丁.md", [p.name for p in inputs])
 
+    def test_blank_scene_does_not_swallow_next_line_and_trailing_period_allowed(self):
+        with tempfile.TemporaryDirectory() as td:
+            brief = Path(td) / "创作简报.md"
+            # 场景留空不应跨行吞掉下一行的模式
+            brief.write_text("- 场景：\n- 模式：instrumental。\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_mode(brief), "instrumental")
+            self.assertEqual(mpb.parse_brief_scene(brief), "instrumental")
+
+            # 场景末尾带中英文句号应与模式同口径接受
+            brief.write_text("- 场景：game_loop。\n- 模式：instrumental\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_scene(brief), "game_loop")
+            brief.write_text("- 场景：short_video_bgm.\n", encoding="utf-8")
+            self.assertEqual(mpb.parse_brief_scene(brief), "short_video_bgm")
+
 
 if __name__ == "__main__":
     unittest.main()

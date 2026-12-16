@@ -423,14 +423,22 @@ def load_genre_skill_block(
         dedup_hits = kept
 
     keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
-    if domain == "music" and genres and not wikilink_loaded:
-        mechanism = "genre_skill_fallback" if keyword_loaded else "genre_skill_missing"
-        msg = (
-            f"未收到显式技能链接；本轮靠 keyword 装载 {len(keyword_loaded)} 张技能"
-            f"（流派：{sorted(genres)}）。请核对上游 vision/指令是否点名本角色所需技能"
-        )
-        print(f"[load_genre_skill_block:{role_name}] ⚠️ {msg}", file=sys.stderr)
-        _warn_audit(mechanism, role_name, msg)
+    if domain == "music" and not wikilink_loaded:
+        if not keyword_loaded:
+            genre_desc = str(sorted(genres)) if genres else "未识别"
+            msg = (
+                f"未收到显式技能链接，且 keyword 未命中任何技能"
+                f"（流派：{genre_desc}）。请核对简报 §3 primitive_refs 与上游 vision/指令是否点名所需技能"
+            )
+            print(f"[load_genre_skill_block:{role_name}] ⚠️ {msg}", file=sys.stderr)
+            _warn_audit("genre_skill_missing", role_name, msg)
+        elif genres:
+            msg = (
+                f"未收到显式技能链接；本轮靠 keyword 装载 {len(keyword_loaded)} 张技能"
+                f"（流派：{sorted(genres)}）。请核对上游 vision/指令是否点名本角色所需技能"
+            )
+            print(f"[load_genre_skill_block:{role_name}] ⚠️ {msg}", file=sys.stderr)
+            _warn_audit("genre_skill_fallback", role_name, msg)
     keyword_body = ""
     if keyword_block:
         idx = keyword_block.find("=== Skill")

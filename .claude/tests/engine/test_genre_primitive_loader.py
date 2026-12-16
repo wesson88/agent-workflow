@@ -853,6 +853,20 @@ class TestGenreGate:
         assert "双路径均空" in hint and "gated=" in hint
         assert "全是非本项目流派" in hint
 
+    def test_未识别流派双路径均空也记录技能缺口(self, vault, monkeypatch):
+        warnings = []
+        monkeypatch.setattr(al, "_warn_audit", lambda *args: warnings.append(args))
+
+        block, hint = al.load_genre_skill_block("编曲", "EDM 舞曲", "")
+
+        assert block == "" and "双路径均空" in hint
+        assert any(
+            mechanism == "genre_skill_missing"
+            and role == "编曲"
+            and "未识别" in detail
+            for mechanism, role, detail in warnings
+        )
+
 
 class TestReExport:
     def test_common_identity(self):
