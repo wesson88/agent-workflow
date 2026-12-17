@@ -57,13 +57,73 @@ _VALID_MODES = ("off", "warn", "fail")
 _DEFAULT_MODE = "fail"  # v0.4 全量化（2026-07-19）；escape hatch：warn / off
 
 
+_ARTISTIC_FM_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+
+
+def parse_artistic_review(content: str) -> tuple[str, list[str]]:
+    """三态解析艺术审定稿：返回 (status, issues)，status ∈ {'pass', 'revise', 'format_error'}。
+
+    规则：
+    - 优先读取 frontmatter `verdict: pass | revise`，同时支持正文首行精确写「审定：通过」或「审定：退修」；
+    - 仅对正文首行做 `.strip()` 宽容无害空白，绝不扫描全文，仍严拦加粗、标题、半角冒号、句号；
+    - frontmatter 与正文首行双写且矛盾时判 `format_error`；
+    - 裁决后必须有非空正文依据，否则判 `format_error`。
+    """
+    text = (content or "").lstrip("\ufeff")
+    fm_verdict: str | None = None
+    body_text = text
+
+    m_fm = _ARTISTIC_FM_RE.match(text)
+    if m_fm:
+        body_text = text[m_fm.end():]
+        try:
+            import yaml
+            fm = yaml.safe_load(m_fm.group(1))
+        except Exception as exc:
+            return "format_error", [f"艺术审定稿 frontmatter 解析失败：{exc}"]
+        if fm is not None and not isinstance(fm, dict):
+            return "format_error", ["艺术审定稿 frontmatter 须为键值映射"]
+        if isinstance(fm, dict) and "verdict" in fm:
+            raw_v = fm.get("verdict")
+            norm_v = raw_v.strip().lower() if isinstance(raw_v, str) else ""
+            if norm_v not in ("pass", "revise"):
+                return "format_error", [f"艺术审定稿 frontmatter verdict 非法：{raw_v!r}（仅允许 pass 或 revise）"]
+            fm_verdict = norm_v
+
+    body_lines = body_text.strip().splitlines()
+    first_line = body_lines[0].strip() if body_lines else ""
+    line_verdict: str | None = None
+    if first_line == "审定：通过":
+        line_verdict = "pass"
+        reason_lines = body_lines[1:]
+    elif first_line == "审定：退修":
+        line_verdict = "revise"
+        reason_lines = body_lines[1:]
+    else:
+        reason_lines = body_lines
+
+    if fm_verdict is not None and line_verdict is not None and fm_verdict != line_verdict:
+        return "format_error", [
+            f"艺术审定稿 frontmatter verdict={fm_verdict} 与正文首行「{first_line}」矛盾"
+        ]
+
+    verdict = fm_verdict or line_verdict
+    if verdict is None:
+        return "format_error", [
+            "艺术审定稿缺少合法裁决（须在 frontmatter 写 verdict: pass|revise，或在正文首行精确写「审定：通过」/「审定：退修」）"
+        ]
+    if not any(line.strip() for line in reason_lines):
+        return "format_error", ["艺术审定稿缺少裁决依据"]
+    return verdict, []
+
+
 def artistic_review_issues(content: str, **_) -> list[str]:
-    lines = content.strip().splitlines()
-    if not lines or lines[0] != "审定：通过":
-        return ["艺术审定稿尚未通过"]
-    if not any(line.strip() for line in lines[1:]):
-        return ["艺术审定稿缺少裁决依据"]
-    return []
+    status, issues = parse_artistic_review(content)
+    if status == "pass":
+        return []
+    if status == "revise":
+        return ["艺术审定稿判退修，流程已停链"]
+    return issues
 
 
 def _lint_music_final_suno_prompt(

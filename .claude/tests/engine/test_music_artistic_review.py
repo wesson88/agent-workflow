@@ -128,3 +128,75 @@ def test_legacy_brief_markdown_and_platform_only_sections():
     clean = director.artistic_text(text)
     assert "game_loop" in clean and "instrumental" in clean and "保留尾奏" in clean
     assert "品牌代号" not in clean and "v6-wild" not in clean and "platform_only" not in clean
+
+
+def test_parse_artistic_review_three_states_and_strict_boundaries():
+    from engine.artifact_check import artistic_review_issues, parse_artistic_review
+
+    # 1. frontmatter 与首行（含行尾空白宽容）正常通过/退修
+    assert parse_artistic_review("---\nverdict: pass\n---\n旋律与段落合规")[0] == "pass"
+    assert parse_artistic_review("---\nverdict: pass\n---\n审定：通过   \n旋律与段落合规")[0] == "pass"
+    assert parse_artistic_review("审定：通过   \n旋律与段落合规")[0] == "pass"
+    assert parse_artistic_review("---\nverdict: revise\n---\n副歌节奏偏散")[0] == "revise"
+    assert parse_artistic_review("审定：退修  \n副歌节奏偏散")[0] == "revise"
+
+    # 2. 装饰/标题/半角冒号/句号/无正文/矛盾双写均判 format_error（绝不扫全文）
+    for bad in (
+        "**审定：通过**\n正文依据",
+        "# 审定：通过\n正文依据",
+        "审定: 通过\n正文依据",
+        "审定：通过。\n正文依据",
+        "审定：通过\n   ",
+        "---\nverdict: pass\n---\n   ",
+        "---\nverdict: pass\n---\n审定：退修\n自相矛盾",
+        "前言说明\n审定：通过\n后续段落",
+    ):
+        status, issues = parse_artistic_review(bad)
+        assert status == "format_error", (bad, status, issues)
+        assert issues
+        assert artistic_review_issues(bad) == issues
+
+
+def test_director_review_retries_format_error_once_and_never_retries_revise(tmp_path, monkeypatch):
+    monkeypatch.setattr(director, "resolve_path", lambda rel, project: tmp_path / rel)
+    monkeypatch.setattr(director, "set_role_status", lambda *a, **kw: None)
+    audits = []
+    monkeypatch.setattr(director, "append_audit", lambda rec: audits.append(rec))
+    rel = "10-项目/music/demo/艺术审定稿.md"
+
+    # Case A: 首次格式错（Markdown 标题）-> 自动重试 1 次后通过
+    calls = []
+    responses = [
+        f"<!-- FILE: {rel} -->\n# 审定：通过\n段落完整\n<!-- /FILE -->",
+        f"<!-- FILE: {rel} -->\n---\nverdict: pass\n---\n审定：通过\n段落完整\n<!-- /FILE -->",
+    ]
+    def fake_call_a(sys_p, user_p, role):
+        calls.append(user_p)
+        return responses.pop(0)
+    monkeypatch.setattr(director, "call_claude", fake_call_a)
+    rc = director._call_and_write(("sys", ""), "base prompt", "终审", "demo", [rel], {"mode": "review"})
+    assert rc == 0 and len(calls) == 2
+    assert "上轮输出格式校验未通过" in calls[1]
+    assert audits[-1]["result"] == "success" and audits[-1].get("format_retry") is True
+
+    # Case B: 重试后仍格式错 -> 硬停并记 artistic_review_format_error（不混进 artistic_revision）
+    audits.clear()
+    calls_b = []
+    def fake_call_b(sys_p, user_p, role):
+        calls_b.append(user_p)
+        return f"<!-- FILE: {rel} -->\n**审定：通过**\n段落完整\n<!-- /FILE -->"
+    monkeypatch.setattr(director, "call_claude", fake_call_b)
+    rc_b = director._call_and_write(("sys", ""), "base prompt", "终审", "demo", [rel], {"mode": "review"})
+    assert rc_b == 1 and len(calls_b) == 2
+    assert audits[-1]["error"] == "artistic_review_format_error"
+
+    # Case C: 真退修 -> 不重试，直接停链并记 artistic_revision
+    audits.clear()
+    calls_c = []
+    def fake_call_c(sys_p, user_p, role):
+        calls_c.append(user_p)
+        return f"<!-- FILE: {rel} -->\n---\nverdict: revise\n---\n审定：退修\n编曲副歌能量不足\n<!-- /FILE -->"
+    monkeypatch.setattr(director, "call_claude", fake_call_c)
+    rc_c = director._call_and_write(("sys", ""), "base prompt", "终审", "demo", [rel], {"mode": "review"})
+    assert rc_c == 1 and len(calls_c) == 1
+    assert audits[-1]["error"] == "artistic_revision"

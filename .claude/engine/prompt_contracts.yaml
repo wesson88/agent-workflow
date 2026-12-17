@@ -28,8 +28,11 @@ contracts:
     expected_lint: music_artistic_review
     require_blocking: true
     prompt_structure: |
-      首行写「审定：通过」或「审定：退修」，正文给出歌词、段落、声部和创作红线的裁决依据。
+      frontmatter 写 `verdict: pass` 或 `verdict: revise`（正文首行可同步精确写「审定：通过」或「审定：退修」，不得矛盾），正文给出歌词、段落、声部和创作红线的裁决依据。
     sample_content: |
+      ---
+      verdict: pass
+      ---
       审定：通过
       副歌保留男女群声应答，符合简报的情绪递进要求。
 

@@ -19,7 +19,7 @@ from engine import (
     resolve_path, VAULT_ROOT,
 )
 from engine.wiring_audit import render_prompt_structure
-from engine.artifact_check import artistic_review_issues
+from engine.artifact_check import artistic_review_issues, parse_artistic_review
 from engine.role_loader import load_role
 from engine.music_policy_bridge import (
     resolve_project_music_scene,
@@ -188,6 +188,7 @@ def _run_first_pass(project: str, task: str, role_def) -> int:
 def _call_and_write(
     system_prompt, user_prompt, task: str, project: str,
     declared_rels: list[str], audit_extras: dict,
+    *, _attempt: int = 0,
 ) -> int:
     """LLM 调用 + 解析 FILE 块 + 落盘 + audit。两模式共享路径。"""
     try:
@@ -234,6 +235,35 @@ def _call_and_write(
         append_audit({"timestamp": utc_now(), "role": ROLE, "project": project,
                       "result": "failed", "error": "missing_outputs", "missing": sorted(missing)})
         return 1
+
+    if audit_extras.get("mode") == "review" and not rejected:
+        review_entries = [
+            (path, body) for path, body in output_files.items()
+            if Path(path).name == "艺术审定稿.md"
+        ]
+        format_issues: list[str] = []
+        has_revise = False
+        for _, body in review_entries:
+            status, issues = parse_artistic_review(body)
+            if status == "format_error":
+                format_issues.extend(issues)
+            elif status == "revise":
+                has_revise = True
+        if format_issues and _attempt == 0:
+            retry_note = (
+                "\n\n---\n【上轮输出格式校验未通过，请仅修正格式后重新输出完整 FILE 块】\n"
+                f"错误原因：{'；'.join(format_issues)}\n"
+                "要求：`艺术审定稿.md` 须在 frontmatter 写 `verdict: pass` 或 `verdict: revise`"
+                "（可同时在正文首行精确写「审定：通过」或「审定：退修」，不得加粗/加标题/用半角冒号或句号），"
+                "且裁决后必须附非空正文依据。\n"
+            )
+            print(f"[{ROLE}] ⚠️ 艺术审定稿格式错误，自动重试 1 次：{format_issues}", file=sys.stderr)
+            return _call_and_write(
+                system_prompt, user_prompt + retry_note, task, project,
+                declared_rels, {**audit_extras, "format_retry": True},
+                _attempt=1,
+            )
+
     written = []
     for rel_resolved, content in output_files.items():
         dest = resolve_path(rel_resolved, project)
@@ -255,14 +285,23 @@ def _call_and_write(
         })
         return 1
 
-    if audit_extras.get("mode") == "review" and not all(
-        not artistic_review_issues(body) for path, body in output_files.items()
-        if Path(path).name == "艺术审定稿.md"
-    ):
-        set_role_status(ROLE, status="failed", enforce_transition=False)
-        append_audit({"timestamp": utc_now(), "role": ROLE, "project": project,
-                      "result": "failed", "error": "artistic_revision", "outputs": written})
-        return 1
+    if audit_extras.get("mode") == "review":
+        if format_issues:
+            set_role_status(ROLE, status="failed", enforce_transition=False)
+            append_audit({
+                "timestamp": utc_now(), "role": ROLE, "project": project,
+                "result": "failed", "error": "artistic_review_format_error",
+                "format_issues": format_issues, "outputs": written, **audit_extras,
+            })
+            return 1
+        if has_revise:
+            set_role_status(ROLE, status="failed", enforce_transition=False)
+            append_audit({
+                "timestamp": utc_now(), "role": ROLE, "project": project,
+                "result": "failed", "error": "artistic_revision",
+                "outputs": written, **audit_extras,
+            })
+            return 1
     set_role_status(ROLE, status="success", reset_counters=True)
     set_role_status(ROLE, status="idle")
     append_audit({
