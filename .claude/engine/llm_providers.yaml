@@ -100,19 +100,10 @@ codex-sol-high:
 codex-astra:
   mode: cli_only
   tokenizer: o200k_base
-  context_window: 200000
+  context_window: 272000          # 2026-12-18：官方 6.2+ Astra 默认上下文 272,000
   cli:
     <<: *codex_base_cli
-    model: gpt-6.3-astra          # 2026-12-18 升级：批判者/创意质询者沿用 codex-astra 别名原地升级
-    effort: medium
-
-codex-astra-6-2:
-  mode: cli_only
-  tokenizer: o200k_base
-  context_window: 200000
-  cli:
-    <<: *codex_base_cli
-    model: gpt-6.2-astra          # 2026-12-18 新增：6.2 备选/回滚档
+    model: gpt-6.3-astra          # 2026-12-18 升级：批判者/创意质询者沿用 codex-astra 别名原地升级（回滚可改 gpt-6.2-astra）
     effort: medium
 
 # ── Claude（历史兼容）─────────────────────────────────────
@@ -333,7 +324,9 @@ gpt-4o-mini:
 # 精度说明：chars 估算对 Gemini 误差约 ±20%（英文偏低，中文偏高）。
 # 如需精确计数，安装 google-generativeai 并调用 model.count_tokens()。
 
-# Flash 系列 → 免费 key
+# Flash 系列 → 免费 key（历史兼容；免费层数据会被 Google 用于改进产品）
+# [DEPRECATED 2026-12] gemini-3.5-flash 已由 Google 标记弃用，请求自动转发至 gemini-3.6-flash；
+# 保留条目仅兼容存量音乐角色与既有测试，新角色/多模态请用下方 PAID 轨 gemini-3.6-flash / gemini-3.8-flash。
 gemini-3.5-flash:
   mode: api_only
   tokenizer: chars
@@ -343,8 +336,8 @@ gemini-3.5-flash:
     key_env: GEMINI_API_KEY_FREE
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     model: gemini-3.5-flash
-    vision: true            # 2026-12-18 开启多模态：供样片审阅/观众代表日常抽帧初筛（免费配额高性价比）
 
+# [DEPRECATED 2026-12-01] Google 已标记弃用，请求自动转发至 gemini-3.5-flash-lite；保留兼容。
 gemini-2.5-flash:
   mode: dual_track
   prefer: auto
@@ -362,7 +355,31 @@ gemini-2.5-flash:
     extra_args: []
     use_system_prompt_flag: false
 
+# Flash 付费系列 → 收费 key（数据不用于改进产品，支持多模态；单价远低于 Neon）
+gemini-3.6-flash:
+  mode: api_only
+  tokenizer: chars
+  context_window: 1000000
+  api:
+    kind: openai_compat
+    key_env: GEMINI_API_KEY_PAID
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    model: gemini-3.6-flash
+    vision: true            # 2026-12-18 新增：供样片审阅与视频域观众代表多模态抽帧审阅（付费层不回流训练）
+
+gemini-3.8-flash:
+  mode: api_only
+  tokenizer: chars
+  context_window: 1000000
+  api:
+    kind: openai_compat
+    key_env: GEMINI_API_KEY_PAID
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    model: gemini-3.8-flash
+    vision: true            # 2026-12-18 新增：高一档付费 Flash 多模态备选
+
 # Pro 系列 → 收费 key
+# [DEPRECATED 2026-12-01] Google 已标记弃用，请求自动转发至 gemini-3.8-flash；保留兼容。
 gemini-2.5-pro:
   mode: dual_track
   prefer: auto
@@ -405,6 +422,7 @@ gemini-4-neon:
     # 能力声明：支持按角色基因 frontmatter `reasoning_effort` 透传（不在此全局绑死 low，避免连带锁死作曲等其他角色）。
     supports_reasoning_effort: true
 
+# [DEPRECATED 2026-12-15] Google 已标记弃用，请求自动转发至 gemini-4-carbon；保留兼容。
 # Gemini 4 代首发型号（2026-10，Stable API 非 preview；低幻觉/知识工作定位）。
 # 批判者试运行接入（vault 角色基因同批切换）；输入上下文 1M、输出上限 1M，
 # SentencePiece 分词沿 Gemini 惯例走 chars // 2.5 估算。

@@ -142,8 +142,10 @@ class TestLlmContent:
         from engine.llm import get_provider
 
         assert get_provider("gemini-3.1-pro-preview")["api"]["vision"] is True
-        assert get_provider("gemini-3.5-flash")["api"]["vision"] is True
+        assert get_provider("gemini-3.6-flash")["api"]["vision"] is True
+        assert get_provider("gemini-3.8-flash")["api"]["vision"] is True
         assert get_provider("gemini-4-neon")["api"]["vision"] is True
+        assert not get_provider("gemini-3.5-flash")["api"].get("vision")
 
 
 class TestRunRoleVision:
@@ -270,3 +272,32 @@ class TestDiscussionDomainAdapter:
         monkeypatch.setattr(disc, "_build_speaker_prompt", lambda st, sp: ("s", "u", []))
         disc._node_speak(st)
         assert seen == [[att], None]
+
+    def test_speak_uses_domain_adapter_model_override(self, video_proj, monkeypatch):
+        import engine.graph.discussion as disc
+
+        models: list = []
+        monkeypatch.setattr(disc, "call_llm", lambda *a, **kw: (models.append(kw.get("model")), "发言")[1])
+        monkeypatch.setattr(disc, "_build_speaker_prompt", lambda st, sp: ("s", "u", []))
+        disc._node_speak({**self._state("video"), "next_speaker": "用户体验者", "current_round": 0})
+        disc._node_speak({**self._state(None), "next_speaker": "用户体验者", "current_round": 0})
+        assert models[0] == "gemini-3.6-flash"
+        assert models[1] == "codex-terra"
+
+
+def test_wiring_audit_checks_domain_adapter_vision(tmp_path):
+    import engine.wiring_audit as wa
+    from engine import list_roles
+
+    # 1. 真实 vault 全量角色 + 域 adapter 对齐应零问题
+    roles = list_roles()
+    res = wa._audit_provider_alignment(roles)
+    assert res["issues"] == [], f"真实 vault 存在 provider 对齐问题: {res['issues']}"
+
+    # 2. 域 adapter 声明 vision_inputs 但无多模态模型覆写 → 必报 unsupported_vision
+    bad_adapter = tmp_path / "00-系统" / "规则" / "video" / "用户体验者-视角.md"
+    bad_adapter.parent.mkdir(parents=True)
+    bad_adapter.write_text("---\ntype: domain_adapter\nvision_inputs:\n  - final/master.mp4\n---\n", encoding="utf-8")
+    ux = [r for r in roles if r.name == "用户体验者"]
+    res_bad = wa._audit_provider_alignment(ux, vault_root=tmp_path)
+    assert any(i["kind"] == "unsupported_vision" and i["role"] == "用户体验者(video)" for i in res_bad["issues"])

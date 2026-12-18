@@ -803,8 +803,10 @@ def run_role(
             bind_module_id(list(role.external_outputs), module_id, keep_unparameterized=True),
         )
         from .ability_loader import load_domain_adapter_meta
+        adapter_meta = load_domain_adapter_meta(role.name, domain)
+        adapter_model = str(adapter_meta.get("model") or "").strip() or None
         vision_entries = list(role.vision_inputs) + [
-            str(e) for e in (load_domain_adapter_meta(role.name, domain).get("vision_inputs") or [])
+            str(e) for e in (adapter_meta.get("vision_inputs") or [])
             if str(e) not in role.vision_inputs
         ]
         # 资产根按"调用域"定：通用角色基因 domain=通用，资产在调用方声明的域下
@@ -923,8 +925,12 @@ def run_role(
     )
 
     try:
-        # 只有真有图才带 attachments——纯文本角色的调用签名保持原样
-        extra = {"attachments": attachments} if attachments else {}
+        # 只有真有图或域 adapter 覆写模型才传对应关键字——纯文本角色的调用签名保持原样
+        extra: dict = {}
+        if attachments:
+            extra["attachments"] = attachments
+        if adapter_model:
+            extra["model_override"] = adapter_model
         raw_output = call_claude(system_prompt, user_prompt, role.name, **extra)
     except Exception as e:
         print(f"[{role.name}] LLM 调用失败：{e}", file=sys.stderr)

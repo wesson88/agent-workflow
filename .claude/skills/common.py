@@ -1063,7 +1063,7 @@ _DEFAULT_MAX_TOKENS = 4096
 
 def call_llm_for_role(
     system_prompt: tuple[str, str] | str, user_prompt: str, role_name_or_alias: str,
-    *, attachments: list | None = None,
+    *, attachments: list | None = None, model_override: str | None = None,
 ) -> str:
     """从角色 frontmatter 读取 model/max_tokens/budget_input_tokens 后调用 engine.llm.call_llm。
 
@@ -1079,13 +1079,13 @@ def call_llm_for_role(
     try:
         role = load_role(role_name_or_alias)
         max_tokens = role.max_tokens
-        model = role.model
+        model = model_override or role.model
         display_name = role.name
         input_budget = role.budget_input_tokens
         reasoning_effort = role.reasoning_effort
     except RoleNotFound:
         max_tokens = _DEFAULT_MAX_TOKENS
-        model = ROLE_FALLBACK_MODEL
+        model = model_override or ROLE_FALLBACK_MODEL
         display_name = role_name_or_alias
 
     budget_note = f", input_budget={input_budget}" if input_budget else ""

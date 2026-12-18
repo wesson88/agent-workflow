@@ -532,9 +532,12 @@ def _audit_source_coverage(
     }
 
 
-def _audit_provider_alignment(roles: list[role_loader.Role]) -> dict[str, Any]:
-    """核对角色基因声明（model / reasoning_effort / vision_inputs）与 llm_providers.yaml 能力是否对齐。"""
+def _audit_provider_alignment(
+    roles: list[role_loader.Role], vault_root: Path | None = None,
+) -> dict[str, Any]:
+    """核对角色基因及域 adapter 声明（model / reasoning_effort / vision_inputs）与 llm_providers.yaml 能力是否对齐。"""
     issues: list[dict[str, str]] = []
+    root = vault_root or config.VAULT_ROOT
     for role in roles:
         try:
             prov = llm.get_provider(role.model)
@@ -559,16 +562,54 @@ def _audit_provider_alignment(roles: list[role_loader.Role]) -> dict[str, Any]:
                     f"但 provider '{role.model}' 未声明 supports_reasoning_effort: true"
                 ),
             })
-        if role.vision_inputs and not api_cfg.get("vision"):
+        if role.vision_inputs and (prov.get("mode") == "cli_only" or not api_cfg.get("vision")):
             issues.append({
                 "role": role.name,
                 "model": role.model,
                 "kind": "unsupported_vision",
                 "reason": (
                     f"基因声明 vision_inputs（{len(role.vision_inputs)} 项），"
-                    f"但 provider '{role.model}' 未声明 api.vision: true"
+                    f"但 provider '{role.model}' 不支持多模态 API（mode={prov.get('mode')}, vision={api_cfg.get('vision')}）"
                 ),
             })
+
+        # 同步检查通用角色在各域 adapter 中的 model 覆写与 vision_inputs 声明（2026-12-18）
+        rules_root = root / "00-系统" / "规则"
+        if rules_root.is_dir():
+            for adapter_path in sorted(rules_root.glob(f"*/{role.name}-视角.md")):
+                domain_name = adapter_path.parent.name
+                try:
+                    fm, _ = split_frontmatter(adapter_path.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(fm, dict):
+                    continue
+                adapter_vision = fm.get("vision_inputs") or []
+                adapter_model = str(fm.get("model") or "").strip()
+                effective_model = adapter_model or role.model
+                if not adapter_vision and not adapter_model:
+                    continue
+                try:
+                    eff_prov = llm.get_provider(effective_model)
+                except KeyError:
+                    issues.append({
+                        "role": f"{role.name}({domain_name})",
+                        "model": effective_model,
+                        "kind": "unknown_model",
+                        "reason": f"域 adapter '{domain_name}/{adapter_path.name}' 声明 model '{effective_model}' 未在 llm_providers.yaml 登记",
+                    })
+                    continue
+                eff_api = eff_prov.get("api") or {}
+                if adapter_vision and (eff_prov.get("mode") == "cli_only" or not eff_api.get("vision")):
+                    issues.append({
+                        "role": f"{role.name}({domain_name})",
+                        "model": effective_model,
+                        "kind": "unsupported_vision",
+                        "reason": (
+                            f"域 adapter '{domain_name}/{adapter_path.name}' 声明 vision_inputs（{len(adapter_vision)} 项），"
+                            f"但生效 provider '{effective_model}' 不支持多模态 API（mode={eff_prov.get('mode')}, vision={eff_api.get('vision')}）"
+                        ),
+                    })
     return {
         "summary": {"checked_roles": len(roles), "issues": len(issues)},
         "issues": issues,
@@ -894,7 +935,7 @@ def build_wiring_report(vault_root: Path | None = None) -> dict[str, Any]:
         "skills": skills,
         "artifacts": artifacts,
         "doc_gates": _audit_doc_gates(root),
-        "provider_alignment": _audit_provider_alignment(roles),
+        "provider_alignment": _audit_provider_alignment(roles, root),
         "prompt_contracts": _audit_prompt_contracts(roles, root),
         "step_skills": _audit_step_skills(roles, roles_by_alias, loaded_workflows, root),
         "source_coverage": _audit_source_coverage(

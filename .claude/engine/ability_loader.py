@@ -1096,9 +1096,10 @@ def load_domain_adapter_meta(role_name: str, domain: str | None) -> dict:
     """域视角 adapter 的 frontmatter（缺失/读失败 → {}）。
 
     通用角色的域扩展只能落在 adapter（[[通用角色扩展原则]] §2 开闭），所以通用角色在某域
-    需要额外输入时由 adapter 声明，引擎读这里——2026-10-16 起认两个可选字段：
+    需要额外输入或切换模型时由 adapter 声明，引擎读这里——认三个可选字段：
     - `context_docs`：讨论场注入的项目文档（vault 路径，`{project}` 占位）；缺省走 SE 三件套
     - `vision_inputs`：相对 ASSET_ROOT 的图/视频（与角色基因同名字段语义一致，取并集）
+    - `model`：域级模型覆写（2026-12-18 新增；如视频域观众代表需看帧走多模态 API，不影响 SE/music 域）
     """
     if not domain:
         return {}

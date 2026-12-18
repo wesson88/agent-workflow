@@ -75,7 +75,6 @@ def test_other_cli_keeps_existing_effort_flag():
     ("codex-sol", "gpt-6.1-sol"),
     ("codex-sol-high", "gpt-6.1-sol"),
     ("codex-astra", "gpt-6.3-astra"),
-    ("codex-astra-6-2", "gpt-6.2-astra"),
 ])
 def test_codex_role_provider_aliases_are_registered(key, model):
     provider = get_provider(key)
@@ -85,3 +84,5 @@ def test_codex_role_provider_aliases_are_registered(key, model):
     # Every alias must preserve the read-only, tool-disabled Codex invocation.
     assert provider["cli"]["extra_args"] == get_provider("codex-cli")["cli"]["extra_args"]
     assert provider["cli"]["use_system_prompt_flag"] is False
+    if key == "codex-astra":
+        assert provider["context_window"] == 272000

@@ -204,11 +204,13 @@ def _node_speak(state: DiscussionState) -> dict:
     print(f"\n【第 {next_round} 轮 · {speaker}】", flush=True)
 
     role = load_role(speaker)
+    adapter_meta = load_domain_adapter_meta(role.name, state.get("domain"))
+    effective_model = str(adapter_meta.get("model") or "").strip() or role.model
     system_prompt, user_prompt, attachments = _build_speaker_prompt(state, speaker)
     extra = {"attachments": attachments} if attachments else {}
     text = call_llm(
         system_prompt, user_prompt,
-        model=role.model,
+        model=effective_model,
         max_tokens=role.max_tokens,
         print_stream=True,
         **extra,
