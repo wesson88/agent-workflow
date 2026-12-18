@@ -103,7 +103,16 @@ codex-astra:
   context_window: 200000
   cli:
     <<: *codex_base_cli
-    model: gpt-6-astra
+    model: gpt-6.3-astra          # 2026-12-18 升级：批判者/创意质询者沿用 codex-astra 别名原地升级
+    effort: medium
+
+codex-astra-6-2:
+  mode: cli_only
+  tokenizer: o200k_base
+  context_window: 200000
+  cli:
+    <<: *codex_base_cli
+    model: gpt-6.2-astra          # 2026-12-18 新增：6.2 备选/回滚档
     effort: medium
 
 # ── Claude（历史兼容）─────────────────────────────────────
@@ -334,6 +343,7 @@ gemini-3.5-flash:
     key_env: GEMINI_API_KEY_FREE
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     model: gemini-3.5-flash
+    vision: true            # 2026-12-18 开启多模态：供样片审阅/观众代表日常抽帧初筛（免费配额高性价比）
 
 gemini-2.5-flash:
   mode: dual_track
@@ -391,6 +401,7 @@ gemini-4-neon:
     key_env: GEMINI_API_KEY_PAID
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     model: gemini-4-neon
+    vision: true            # 2026-12-18 开启多模态：正式版替代 gemini-3.1-pro-preview 作高精看图终审
     # 能力声明：支持按角色基因 frontmatter `reasoning_effort` 透传（不在此全局绑死 low，避免连带锁死作曲等其他角色）。
     supports_reasoning_effort: true
 

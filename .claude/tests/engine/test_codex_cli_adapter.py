@@ -74,7 +74,8 @@ def test_other_cli_keeps_existing_effort_flag():
     ("codex-terra", "gpt-6.1-terra"),
     ("codex-sol", "gpt-6.1-sol"),
     ("codex-sol-high", "gpt-6.1-sol"),
-    ("codex-astra", "gpt-6-astra"),
+    ("codex-astra", "gpt-6.3-astra"),
+    ("codex-astra-6-2", "gpt-6.2-astra"),
 ])
 def test_codex_role_provider_aliases_are_registered(key, model):
     provider = get_provider(key)

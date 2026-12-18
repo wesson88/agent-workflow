@@ -142,6 +142,8 @@ class TestLlmContent:
         from engine.llm import get_provider
 
         assert get_provider("gemini-3.1-pro-preview")["api"]["vision"] is True
+        assert get_provider("gemini-3.5-flash")["api"]["vision"] is True
+        assert get_provider("gemini-4-neon")["api"]["vision"] is True
 
 
 class TestRunRoleVision:
