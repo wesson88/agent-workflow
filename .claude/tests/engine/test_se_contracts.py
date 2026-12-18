@@ -3,6 +3,7 @@ from technical_lead import main as lead
 
 api = _LINTS["se_api_contract"]
 index = _LINTS["se_backend_index"]
+fe_index = _LINTS["se_frontend_index"]
 brief = _LINTS["se_tech_lead_brief"]
 
 
@@ -52,3 +53,20 @@ def test_empty_labels_do_not_count_as_evidence():
 def test_skip_reason_from_producer_prompt():
     assert not index("# 无后端任务\n\n原因：此项目不含服务端业务")
     assert index("# 无后端任务\n\n原因：待补充")
+
+
+def test_frontend_index_symmetric_lint_and_skips(tmp_path):
+    stub = lead._write_skip_stub(tmp_path, "前端", "backend-only")
+    assert not fe_index(stub.read_text(encoding="utf-8"), path=stub)
+    assert not fe_index(lead._render_index_md("前端", "demo", [], "纯后端项目"))
+    assert not fe_index("# 无前端任务\n\n原因：纯 CLI 项目")
+    assert fe_index("# 无前端任务")
+    assert fe_index("# 无前端任务\n\n原因：待补充")
+
+    path = tmp_path / "给前端-索引.md"
+    body = lead._render_index_md("前端", "demo", [
+        dict(id="T02a", title="实现登录页，依赖 T99", estimate_hours=2, depends_on=[])])
+    assert fe_index(body, path=path)
+    (tmp_path / "给前端-T02a.md").write_text("# 实现登录页", encoding="utf-8")
+    assert not fe_index(body, path=path)
+    assert fe_index("---\nproject_type: backend-only\n---\n" + body, path=path)

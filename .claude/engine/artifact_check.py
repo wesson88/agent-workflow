@@ -46,6 +46,7 @@ from typing import Callable
 from .config import VAULT_ROOT
 from .se_contracts import (
     lint_api as _lint_se_api_contract,
+    lint_frontend_index as _lint_se_frontend_index,
     lint_index as _lint_se_backend_index,
     lint_brief as _lint_se_tech_lead_brief,
 )
@@ -173,6 +174,7 @@ _LINTS: dict[str, Callable[..., list[str]]] = {
     "music_final_suno_prompt": _lint_music_final_suno_prompt,
     "se_tech_lead_brief": _lint_se_tech_lead_brief,
     "se_backend_index": _lint_se_backend_index,
+    "se_frontend_index": _lint_se_frontend_index,
     "se_api_contract": _lint_se_api_contract,
 }
 

@@ -44,22 +44,34 @@ def _has_value(field: str) -> bool:
     return (value in {"{}", "[]"} or bool(re.search(r"\w", value))) and value.lower() not in {"待补充", "待定", "todo", "tbd"}
 
 
-def lint_index(content: str, *, project=None, path: Path | None = None) -> list[str]:
+_INDEX_SIDES = {"后端": "frontend-only", "前端": "backend-only"}
+
+
+def lint_index(
+    content: str,
+    *,
+    project=None,
+    path: Path | None = None,
+    side: str = "后端",
+) -> list[str]:
+    if side not in _INDEX_SIDES:
+        raise ValueError(f"unsupported SE index side: {side!r}")
+    skip_project_type = _INDEX_SIDES[side]
     meta, body = split_frontmatter(content)
     meta = meta or {}
     declared = TASK_ROW.findall(body)
-    if re.search(r"^#\s+无后端任务\s*$", body, re.M):
+    if re.search(rf"^#\s+无{side}任务\s*$", body, re.M):
         if declared or meta.get("status") not in (None, "skipped"):
             return ["跳过声明与任务行或状态冲突"]
-        if meta.get("project_type") == "frontend-only" and meta.get("decided_by") == "project_type-frontmatter":
+        if meta.get("project_type") == skip_project_type and meta.get("decided_by") == "project_type-frontmatter":
             return []
         reason = re.search(r"(?m)^[* \t]*(?:判定理由|理由|原因)[* \t]*[:：](.*)$", body)
         if reason and _has_value(reason[1]) and "未给出具体理由" not in reason[1]:
             return []
-        return ["无后端任务须写明理由"]
+        return [f"无{side}任务须写明理由"]
     issues = []
-    if meta.get("status") == "skipped" or meta.get("project_type") == "frontend-only":
-        issues.append("后端任务与跳过状态冲突")
+    if meta.get("status") == "skipped" or meta.get("project_type") == skip_project_type:
+        issues.append(f"{side}任务与跳过状态冲突")
     if not re.search(r"^## 任务清单\s*$", body, re.M):
         issues.append("缺少任务清单章节")
     if not re.search(r"^\|\s*id\s*\|\s*标题\s*\|\s*工时\(h\)\s*\|\s*depends_on\s*\|", body, re.M | re.I):
@@ -70,9 +82,13 @@ def lint_index(content: str, *, project=None, path: Path | None = None) -> list[
         issues.append("任务编号重复")
     if path is not None:
         for tid in declared:
-            if not path.with_name(f"给后端-{tid}.md").is_file():
-                issues.append(f"缺少任务卡 给后端-{tid}.md")
+            if not path.with_name(f"给{side}-{tid}.md").is_file():
+                issues.append(f"缺少任务卡 给{side}-{tid}.md")
     return issues
+
+
+def lint_frontend_index(content: str, *, project=None, path: Path | None = None) -> list[str]:
+    return lint_index(content, project=project, path=path, side="前端")
 
 
 _FIELD = re.compile(
