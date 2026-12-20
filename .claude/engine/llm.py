@@ -614,6 +614,8 @@ def _call_openai_compat(
     for attempt in range(4):
         chunks: list[str] = []
         usage = None
+        finish_reason = None
+        saw_reasoning = saw_refusal = False
         first_token_s: float | None = None
         try:
             t0 = time.monotonic()
@@ -695,7 +697,18 @@ def _call_openai_compat(
                     chunk = payload if kind == "chunk" else None
                     if chunk is not None and getattr(chunk, "usage", None):
                         usage = chunk.usage
-                    delta = (chunk.choices[0].delta.content if chunk and chunk.choices else None)
+                    # 结束标记与 usage 常在不同的事件。仅记录类型，不收集推理或拒绝正文。
+                    choice = chunk.choices[0] if chunk and chunk.choices else None
+                    end = getattr(choice, "finish_reason", None)
+                    if end:
+                        finish_reason = end if end in (
+                            "stop", "length", "content_filter", "tool_calls", "function_call",
+                        ) else "other"
+                    part = getattr(choice, "delta", None)
+                    saw_reasoning |= bool(getattr(part, "reasoning_content", None)
+                                          or getattr(part, "reasoning", None))
+                    saw_refusal |= bool(getattr(part, "refusal", None))
+                    delta = getattr(part, "content", None)
                     if delta:
                         if first_token_s is None:
                             first_token_s = round(now - t0, 3)
@@ -723,6 +736,21 @@ def _call_openai_compat(
                 print()
             in_tok = getattr(usage, "prompt_tokens", None) if usage else None
             out_tok = getattr(usage, "completion_tokens", None) if usage else None
+            details = getattr(usage, "completion_tokens_details", None)
+            reasoning_tokens = getattr(details, "reasoning_tokens", None)
+            text = "".join(chunks)
+            if text.strip():
+                response_kind = "text"
+            elif finish_reason == "content_filter":
+                response_kind = "filtered"
+            elif saw_refusal:
+                response_kind = "refused"
+            elif saw_reasoning or reasoning_tokens:
+                response_kind = "reasoning_only"
+            elif text:
+                response_kind = "whitespace"
+            else:
+                response_kind = "empty"
             print(
                 f"[tokens] input={in_tok if in_tok is not None else '?'}"
                 f" output={out_tok if out_tok is not None else '?'}"
@@ -741,10 +769,22 @@ def _call_openai_compat(
                 "first_token_s": first_token_s,
                 "attempt": attempt,
                 "track": "openai_compat",
+                "finish_reason": finish_reason,
+                "reasoning_tokens": reasoning_tokens,
+                "reasoning_effort": effective_effort,
+                "max_tokens": max_tokens,
+                "response_kind": response_kind,
                 **({"images": len(attachments)} if attachments else {}),
                 **({"injection": injection} if injection else {}),
             })
-            return "".join(chunks)
+            if response_kind != "text":
+                # 空响应不交给 FILE 解析器，也不按连接中断自动重发。
+                raise RuntimeError(
+                    f"empty_response: {response_kind}, finish_reason={finish_reason}, "
+                    f"reasoning_tokens={reasoning_tokens}, output_tokens={out_tok}, "
+                    f"max_tokens={max_tokens}"
+                )
+            return text
         except _RETRYABLE as e:
             if attempt == 3 or time.monotonic() >= deadline:
                 raise

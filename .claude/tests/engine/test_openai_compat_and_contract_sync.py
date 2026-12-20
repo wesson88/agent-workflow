@@ -329,3 +329,49 @@ class TestMusicDirectorContractAlignment:
         # 3. se_api_contract：既无 HTTP 端点又未显式声明无 API 必须拒绝
         bad_api = "# 说明文档\n\n这里只写了背景介绍，没有任何路径或方法说明。\n"
         assert artifact_check._LINTS["se_api_contract"](bad_api)
+
+
+def test_compat_stream_diagnostics_separate_empty_from_missing_files(monkeypatch):
+    from types import SimpleNamespace as NS
+    import openai
+    from engine import llm
+
+    events, audits = [], []
+    monkeypatch.setattr(llm, "_append_token_audit", lambda level, reason, data: audits.append(data))
+    endpoint = NS(create=lambda **kw: iter(events))
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: NS(chat=NS(completions=endpoint)))
+
+    def call():
+        return llm._call_openai_compat(
+            {"key_env": "TEST_KEY", "model": "offline", "supports_reasoning_effort": True},
+            "sys", "usr", 16384, False, reasoning_effort="low",
+        )
+
+    def chunk(text, end, **kw):
+        return NS(choices=[NS(delta=NS(content=text, **kw), finish_reason=end)])
+
+    # 上限沿用作曲角色设置，模拟先发结束标记，最后才单发用量。
+    events.extend([chunk(None, "length", reasoning_content="PRIVATE"),
+                   NS(choices=[], usage=NS(prompt_tokens=10, completion_tokens=8,
+                       completion_tokens_details=NS(reasoning_tokens=8)))])
+    with pytest.raises(RuntimeError, match="empty_response.*length"):
+        call()
+    assert len(audits) == 1 and "PRIVATE" not in str(audits)
+    assert audits[-1]["finish_reason"] == "length"
+    assert audits[-1]["reasoning_tokens"] == 8
+    assert audits[-1]["reasoning_effort"] == "low"
+    assert audits[-1]["response_kind"] == "reasoning_only"
+
+    for stream, kind in [([], "empty"), ([chunk(" ", "stop")], "whitespace"),
+                         ([chunk(None, "content_filter")], "filtered"),
+                         ([chunk(None, "stop", refusal="PRIVATE")], "refused")]:
+        events[:] = stream
+        with pytest.raises(RuntimeError, match="empty_response"):
+            call()
+        assert audits[-1]["response_kind"] == kind
+        assert audits[-1]["reasoning_tokens"] is None
+        assert "PRIVATE" not in str(audits)
+    events[:] = [chunk("partial", None), NS(choices=[NS(delta=None, finish_reason="length")])]
+    assert call() == "partial"
+    assert audits[-1]["finish_reason"] == "length"
+    assert audits[-1]["response_kind"] == "text"

@@ -76,6 +76,20 @@ def resolve_project_music_scene(project: str) -> dict:
     }
 
 
+def music_dormant_roles(scene_info: dict) -> frozenset[str]:
+    """工作流模板的场景表是正式节点启停依据，是否已有音频不参与判断。"""
+    return frozenset({"作词", "和声编写"}) if scene_info["skip_vocal_roles"] else frozenset()
+
+
+def music_delivery_scope(dormant: set[str] | frozenset[str]) -> str:
+    vocal = ("、".join(sorted(dormant)) + " 仅交停用占位，其余正式角色启用。"
+             if dormant else "全部正式角色启用。")
+    return (
+        f"工作流按简报场景指定文字交付范围，优先于任务或上游文字里的停用建议。{vocal}"
+        "暂缓生成或没有音频只影响实操和实测，混音师、母带工程师仍须交付书面方案。"
+    )
+
+
 def resolve_project_music_policy(project: str) -> dict:
     script = VAULT_ROOT / "00-系统/可执行技能/lyrics-audit/scripts/music_policy.py"
     if not script.is_file():

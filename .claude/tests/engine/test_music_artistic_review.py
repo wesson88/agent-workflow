@@ -17,6 +17,7 @@ def test_review_reads_music_and_preserves_constraints(tmp_path, monkeypatch):
     monkeypatch.setattr(director, "build_system_prompt", lambda *args, **kwargs: ("艺术终审", "Suno"))
     def capture(system, prompt, task, project, outputs, audit):
         assert "男女应答" in prompt
+        assert "不作为缺项" in prompt and "混音师" in prompt
         assert "平台字段哨兵" not in prompt and "Suno" not in prompt
         assert isinstance(system, tuple) and "Suno" not in "".join(system)
         assert outputs == ["10-项目/music/demo/艺术审定稿.md"]
@@ -187,7 +188,8 @@ def test_director_review_retries_format_error_once_and_never_retries_revise(tmp_
         return f"<!-- FILE: {rel} -->\n**审定：通过**\n段落完整\n<!-- /FILE -->"
     monkeypatch.setattr(director, "call_claude", fake_call_b)
     rc_b = director._call_and_write(("sys", ""), "base prompt", "终审", "demo", [rel], {"mode": "review"})
-    assert rc_b == 1 and len(calls_b) == 2
+    from engine import role_invoke
+    assert rc_b in role_invoke._PERMANENT_RC and len(calls_b) == 2
     assert audits[-1]["error"] == "artistic_review_format_error"
 
     # Case C: 真退修 -> 不重试，直接停链并记 artistic_revision
@@ -197,6 +199,30 @@ def test_director_review_retries_format_error_once_and_never_retries_revise(tmp_
         calls_c.append(user_p)
         return f"<!-- FILE: {rel} -->\n---\nverdict: revise\n---\n审定：退修\n编曲副歌能量不足\n<!-- /FILE -->"
     monkeypatch.setattr(director, "call_claude", fake_call_c)
-    rc_c = director._call_and_write(("sys", ""), "base prompt", "终审", "demo", [rel], {"mode": "review"})
-    assert rc_c == 1 and len(calls_c) == 1
+    # 退修必须穿透外层进程重试，交给上游改稿。
+    def launch(*args, **kwargs):
+        rc = director._call_and_write(("sys", ""), "base prompt", "终审", "demo", [rel], {"mode": "review"})
+        return SimpleNamespace(returncode=rc)
+    monkeypatch.setattr(role_invoke.subprocess, "run", launch)
+    monkeypatch.setattr(role_invoke.time, "sleep", lambda _: None)
+    rc_c = role_invoke._execute_single(Path("main.py"), "终审", "demo", {})
+    assert rc_c in role_invoke._PERMANENT_RC and len(calls_c) == 1
     assert audits[-1]["error"] == "artistic_revision"
+
+
+def test_first_pass_keeps_only_musical_scope(tmp_path, monkeypatch):
+    brief = tmp_path / "创作简报.md"
+    brief.write_text("## 工具约束\n- AI 工具：Suno\n- 模型档位：v6\n- 场景：game_loop\n", encoding="utf8")
+    monkeypatch.setattr(director, "resolve_path", lambda rel, project: brief)
+    monkeypatch.setattr(director, "resolve_project_music_scene", lambda project: {"skip_vocal_roles": True})
+    monkeypatch.setattr(director, "build_system_prompt", lambda *a, **kw: ("艺术方向", ""))
+    for loader in ("load_rule_block", "load_genre_skill_block", "load_genre_primitive_block"):
+        monkeypatch.setattr(director, loader, lambda *a: ("", ""))
+    prompts = []
+    monkeypatch.setattr(director, "_call_and_write", lambda sys, prompt, *a, **kw: prompts.append(prompt))
+    role = SimpleNamespace(inputs=["创作简报.md"], outputs=["创作 vision.md"], rule_refs=[])
+    director._run_first_pass("demo", "暂缓音频", role)
+    prompt, = prompts
+    assert "game_loop" in prompt and "Suno" not in prompt and "v6" not in prompt
+    assert "不作为缺项" in prompt and "混音师" in prompt and "母带工程师" in prompt
+    assert "作词、和声编写" in prompt and "仅交停用占位" in prompt

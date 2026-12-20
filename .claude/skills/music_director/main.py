@@ -23,6 +23,8 @@ from engine.artifact_check import artistic_review_issues, parse_artistic_review
 from engine.role_loader import load_role
 from engine.music_policy_bridge import (
     resolve_project_music_scene,
+    music_delivery_scope,
+    music_dormant_roles,
 )
 
 ROLE = "音乐总监"
@@ -68,6 +70,16 @@ def director_system_prompt(project):
     return artistic_text(static), artistic_text(dynamic)
 
 
+def _artistic_scope(project: str) -> str:
+    dormant = music_dormant_roles(resolve_project_music_scene(project))
+    return (
+        "\n" + music_delivery_scope(dormant)
+        + "只对候选角色提出启用建议，不更改正式节点状态。"
+        "仅核对创作约束。适配层负责的设置已从艺术输入剥离，不作为缺项，不要求补填。"
+        "制作人指令完整性与后续平台汇编不属于艺术终审范围。\n"
+    )
+
+
 def _review_paths(project):
     base = f"10-项目/music/{project}"
     names = ["inputs/创作简报.md", "创作 vision.md", "曲作.md", "编曲方案.md"]
@@ -99,7 +111,7 @@ def _run_review(project, task, role_def):
     if paths[-1].name == "take反馈.md":
         outputs.append(f"{base}/反馈分诊.md")
     prompt = (artistic_text(read_input_files(paths)) + "\n" + artistic_text(task)
-              + "\n" + render_prompt_structure("艺术审定稿") + "退修说明责任环节与原因。"
+              + _artistic_scope(project) + render_prompt_structure("艺术审定稿") + "退修说明责任环节与原因。"
               "有试听反馈时另作反馈分诊。\n" + render_required_outputs(outputs))
     return _call_and_write(director_system_prompt(project),
                            prompt, task, project, outputs, {"mode": "review"})
@@ -180,7 +192,7 @@ def _run_first_pass(project: str, task: str, role_def) -> int:
     )
 
     return _call_and_write(
-        system_prompt, artistic_text(user_prompt), task, project, output_rels,
+        system_prompt, artistic_text(user_prompt) + _artistic_scope(project), task, project, output_rels,
         audit_extras={"mode": "first_pass"},
     )
 
@@ -286,6 +298,8 @@ def _call_and_write(
         return 1
 
     if audit_extras.get("mode") == "review":
+        # role_invoke 将 2 视为需要外部干预。内部格式纠正已用尽或需上游改稿时，
+        # 禁止通用子进程重试对同一份材料再次发起终审。
         if format_issues:
             set_role_status(ROLE, status="failed", enforce_transition=False)
             append_audit({
@@ -293,7 +307,7 @@ def _call_and_write(
                 "result": "failed", "error": "artistic_review_format_error",
                 "format_issues": format_issues, "outputs": written, **audit_extras,
             })
-            return 1
+            return 2
         if has_revise:
             set_role_status(ROLE, status="failed", enforce_transition=False)
             append_audit({
@@ -301,7 +315,7 @@ def _call_and_write(
                 "result": "failed", "error": "artistic_revision",
                 "outputs": written, **audit_extras,
             })
-            return 1
+            return 2
     set_role_status(ROLE, status="success", reset_counters=True)
     set_role_status(ROLE, status="idle")
     append_audit({

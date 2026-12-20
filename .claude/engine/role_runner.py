@@ -60,6 +60,8 @@ from .media import MediaUnavailable, build_attachments, collect_media  # noqa: E
 from .music_policy_bridge import (
     resolve_project_music_policy,
     resolve_project_music_scene,
+    music_delivery_scope,
+    music_dormant_roles,
     format_music_policy,
 )
 
@@ -507,13 +509,9 @@ def _artifact_guidance(output_rels: list[str], project: str) -> dict[str, str]:
 
 
 def _parse_dormant_roles(upstream_text: str, candidates: list[str]) -> set[str]:
-    """从上游文本识别被总监判 dormant 的下游角色（自 music_producer/main.py 迁入）。
-
-    宽松匹配 markdown 决策表：决策窗口列（第 2-3 列）含 "dormant" 且角色列
-    等值命中 candidate。总监可能把表放 vision 或 指令/给制作人 任一位置，
-    调用方传拼接全文。
-    """
+    """兼容旧决策表。音乐制作正式链路只读场景，不用自由文本决定启停。"""
     dormant: set[str] = set()
+    allowed = set(candidates)
     for line in upstream_text.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
@@ -521,18 +519,20 @@ def _parse_dormant_roles(upstream_text: str, candidates: list[str]) -> set[str]:
         cells = [c.strip() for c in stripped.split("|")]
         if len(cells) < 4:
             continue
-        decision_window = " ".join(cells[2:4]).lower()
-        if "dormant" not in decision_window:
-            continue
-        role_clean = cells[1].replace("**", "").strip()
-        for name in candidates:
-            if name == role_clean:
-                dormant.add(name)
+        # 兼容「角色 | 职责 | 决策」表。明确的 active 优先于说明列提到的 dormant。
+        for cell in cells[2:4]:
+            value = cell.strip().replace("**", "").replace("`", "")
+            decision = re.match(r"^(active|dormant|启用|停用)(?=$|[\s（(:：])", value, re.I)
+            if decision:
+                if decision[1].lower() in {"dormant", "停用"}:
+                    roles = re.split(r"[、，,/]", cells[1].replace("**", "").replace("`", ""))
+                    dormant.update(allowed.intersection(r.strip() for r in roles))
+                break
     return dormant
 
 
 def _expand_fanout_outputs(
-    role, output_rels: list[str], input_paths: list[Path],
+    role, output_rels: list[str], input_paths: list[Path], *, project: str | None = None,
 ) -> tuple[list[str], set[str]]:
     """产出端 `{role}` 模板 = 扇出（封闭规则）：按 role.downstream 展开
     **全部**下游，dormant 角色也扇（其指令内容标 dormant，见 `_build_user_prompt`）。
@@ -561,15 +561,19 @@ def _expand_fanout_outputs(
     """
     if not any("{role}" in rel for rel in output_rels):
         return output_rels, set()
-    upstream_text = ""
-    for p in input_paths:
-        if p.exists():
-            try:
-                upstream_text += p.read_text(encoding="utf-8") + "\n"
-            except Exception:
-                continue
     downstream = list(role.downstream)
-    dormant = _parse_dormant_roles(upstream_text, downstream)
+    if project is not None and role.domain == "music":
+        # 不合并自由文本的停用决定，防止人声曲被误降级。
+        dormant = set(music_dormant_roles(resolve_project_music_scene(project))).intersection(downstream)
+    else:
+        upstream_text = ""
+        for p in input_paths:
+            if p.exists():
+                try:
+                    upstream_text += p.read_text(encoding="utf-8") + "\n"
+                except (OSError, UnicodeError):
+                    continue
+        dormant = _parse_dormant_roles(upstream_text, downstream)
     expanded: list[str] = []
     for rel in output_rels:
         if "{role}" in rel:
@@ -618,7 +622,7 @@ def _build_user_prompt(
             # 角色能读到标记 → `_detect_dormant` 命中 → 走降级输出路径产存根 →
             # 下游 consume 拿得到文件，链是完整的。
             fanout_note = (
-                f"\n（本项目上游已判 dormant：{sorted(fanout_dormant)}。"
+                f"\n（本项目指定 dormant：{sorted(fanout_dormant)}。"
                 f"**这些角色的指令仍然要扇出，一份都不能少**，引擎以 frontmatter 的 `status` 字段为准（`active` / `dormant`）：\n"
                 f"- dormant 角色：frontmatter 必须写 `status: dormant`，且正文第一行双写 `**{_DORMANT_MARKER}**`，"
                 f"随后写清 dormant 理由与未来 promote 的触发条件，**不要写业务指令**；"
@@ -856,29 +860,13 @@ def run_role(
             )
             return _fail(2, "missing_input")
     output_rels = [p.replace("{project}", project) for p in bound_outputs]
-    # 产出端 {role} 模板 = 扇出（制作人语义，按 downstream − dormant 展开）
+    # 所有下游都收指令，按场景决定正文或占位。
     output_rels, fanout_dormant = _expand_fanout_outputs(
-        role, output_rels, input_paths,
+        role, output_rels, input_paths, project=project,
     )
-    # 音乐域单工作流 scene 路由：非人声场景自动将 作词 / 和声编写 并入 fanout_dormant，
-    # 走既有 dormant 存根机制，避免跳过节点触发下游 作曲/混音师 consume:fail
-    if role.domain == "music" and any("{role}" in p for p in role.outputs):
-        scene_info = resolve_project_music_scene(project)
-        if scene_info["skip_vocal_roles"]:
-            scene_dormant = {
-                name for name in ("作词", "和声编写")
-                if any(f"给{name}.md" in rel for rel in output_rels)
-            }
-            if scene_dormant:
-                fanout_dormant = set(fanout_dormant) | scene_dormant
-                print(
-                    f"[{role.name}] 场景路由 scene={scene_info['scene']}（mode={scene_info['mode']}）："
-                    f"自动将 {sorted(scene_dormant)} 标为 dormant",
-                    flush=True,
-                )
     if fanout_dormant:
         print(
-            f"[{role.name}] 上游判 dormant：{sorted(fanout_dormant)}；"
+            f"[{role.name}] 指令标记 dormant：{sorted(fanout_dormant)}；"
             f"扇出 {sum('指令/给' in r for r in output_rels)} 份",
             flush=True,
         )
@@ -917,6 +905,9 @@ def run_role(
     if getattr(role, "domain", None) == "music" or any(Path(r).name == "Suno-prompt.md" for r in output_rels):
         music_policy_snapshot = resolve_project_music_policy(project)
         context += "\n\n" + format_music_policy(music_policy_snapshot)
+
+    if is_fanout_role and role.domain == "music":
+        context += "\n\n" + music_delivery_scope(fanout_dormant)
 
     user_prompt = _build_user_prompt(
         role, project, task, context, output_rels, is_dormant,

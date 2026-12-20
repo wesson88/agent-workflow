@@ -137,5 +137,48 @@ class MusicSceneRoutingTests(unittest.TestCase):
             self.assertEqual(mpb.parse_brief_scene(brief), "short_video_bgm")
 
 
+def test_producer_follows_scene_even_if_direction_suspends_audio(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from engine import role_runner as rr
+    from engine import music_policy_bridge as policy
+
+    roles = ("作词", "作曲", "编曲", "和声编写", "混音师", "母带工程师")
+    producer = SimpleNamespace(domain="music", name="制作人", downstream=roles)
+    monkeypatch.setattr(policy, "VAULT_ROOT", tmp_path)
+    brief = tmp_path / "10-项目/music/demo/inputs/创作简报.md"
+    brief.parent.mkdir(parents=True)
+    guidance = brief.parent.parent / "创作 vision.md"
+    guidance.write_text("| 混音师 | dormant | 暂缓实操 |\n| 作词、母带工程师 | dormant | 同上 |\n", encoding="utf8")
+    for scene, mode, expected in [
+        ("vocal_song", "with vocals", set()),
+        ("short_video_bgm", "with vocals", set()),
+        ("vocal_song", "instrumental", {"作词", "和声编写"}),
+        ("game_loop", "instrumental", {"作词", "和声编写"}),
+    ]:
+        brief.write_text(f"场景：{scene}\n模式：{mode}\n", encoding="utf8")
+        files, inactive = rr._expand_fanout_outputs(
+            producer, ["指令/给{role}.md"], [guidance], project="demo",
+        )
+        assert inactive == expected
+        assert files == [f"指令/给{role}.md" for role in roles]
+
+
+def test_combined_role_cell_is_exact_and_never_overrides_active():
+    from engine.role_runner import _parse_dormant_roles
+    rows = "| **混音师、母带工程师** | dormant | 无音频 |\n| 作曲 | active | 不是 dormant |\n"
+    assert _parse_dormant_roles(rows, ["混音师", "母带工程师", "作曲", "母带"]) == {"混音师", "母带工程师"}
+
+
+def test_legacy_status_with_notes_is_not_a_substring_match():
+    from engine.role_runner import _parse_dormant_roles
+    rows = (
+        "| **作词**、**和声编写** | 声部 | **dormant**（纯音乐） |\n"
+        "| 作曲 | active | dormant |\n"
+        "| 编曲 | 非 dormant | 独立工作 |\n"
+    )
+    roles = ["作词", "和声编写", "作曲", "编曲"]
+    assert _parse_dormant_roles(rows, roles) == {"作词", "和声编写"}
+
+
 if __name__ == "__main__":
     unittest.main()
