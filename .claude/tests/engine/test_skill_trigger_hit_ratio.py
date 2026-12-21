@@ -195,7 +195,7 @@ class TestPrecisionHits:
 
     def test_frontend_F1_hits_fetch_scenario(self):
         stems = _hits(SKILL_ROOT / "前端工程师", SCENARIO_FRONTEND_FETCH)
-        assert any(s.startswith("F1-") for s in stems), (
+        assert any(s.startswith("F01-") for s in stems), (
             f"F1（fetch 响应检查）在 fetch 场景应命中；实测：{stems}"
         )
 
