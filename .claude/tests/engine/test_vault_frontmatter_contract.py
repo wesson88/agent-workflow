@@ -22,6 +22,7 @@ C 类链接错误恰恰全在 `10-项目/music/西关十字/`。pytest 扫的是
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -35,6 +36,10 @@ TYPES_REL = "00-系统/规则/frontmatter-类型.md"
 # 入库范围 —— 与 [[frontmatter-类型]] §1 适用边界一致。
 # `10-项目/` 的产物 type 由产物注册表 + music 产物schema 管辖，不在本表管辖内。
 IN_REPO_PREFIXES = ("00-系统/", "20-知识/", "80-收件箱/", "98-待办/")
+
+# 整目录 gitignored 的笔记目录 —— 各设备本地内容不同，篇数不能写死。
+# 依据：vault .gitignore（10-项目/ 2026-05-15 起、98-待办/ 2026-05-22 起整目录不入仓）。
+GITIGNORED_NOTE_DIRS = ("10-项目", "98-待办")
 
 # 格式硬约束的豁免清单。**只允许放已挂待办、有明确处置结论的存量**，
 # 每条必须写清为什么不在本轮修 —— 清单变长就是治理失控的信号。
@@ -89,6 +94,25 @@ def _iter_notes():
         if any(x.startswith(".backup") for x in parts):
             continue
         yield path, path.relative_to(VAULT_ROOT).as_posix()
+
+
+def _disk_notes_under(dirname: str) -> set[str]:
+    """独立于 _iter_notes 枚举磁盘上某目录下的 .md，排除规则与 _iter_notes 保持一致。
+
+    用作「gitignored 目录是否被扫描覆盖」的对照基准。
+    """
+    root = VAULT_ROOT / dirname
+    if not root.is_dir():
+        return set()
+    found = set()
+    for path in root.rglob("*.md"):
+        parts = path.parts
+        if any(x in parts for x in (".obsidian", ".git", ".trash", "Excalidraw", "99-临时")):
+            continue
+        if any(x.startswith(".backup") for x in parts):
+            continue
+        found.add(path.relative_to(VAULT_ROOT).as_posix())
+    return found
 
 
 # ── 检查逻辑（纯函数，便于用合成数据反向验证 lint 真的会红）──────────
@@ -232,11 +256,25 @@ class TestNotVacuous:
 
         `10-项目/` 整目录 gitignored，2026-08-16 修的 C 类链接错误全在那里面。
         这条断言一旦失败，说明这套 lint 退化成了 git hook 的等价物。
+
+        多设备兼容：`10-项目/`、`98-待办/` 是各设备本地内容，有的设备本机不保留项目，
+        所以不写死篇数下限，而是对照磁盘 —— 只要本机 gitignored 目录里存在 .md，
+        扫描结果就必须全部包含它们；本机没有项目时自然通过。
         """
-        in_project = [rel for rel, _t, _f in notes if rel.startswith("10-项目/")]
-        assert len(in_project) >= 100, (
-            f"只扫到 {len(in_project)} 篇 10-项目/ 笔记（2026-08-16 实测 210）——"
-            f"gitignored 目录未被覆盖，本 lint 失去相对 git 闸的核心优势"
+        scanned = {rel for rel, _t, _f in notes}
+        broken = []
+        for dirname in GITIGNORED_NOTE_DIRS:
+            on_disk = _disk_notes_under(dirname)
+            missing = sorted(on_disk - scanned)
+            if missing:
+                broken.append(
+                    f"  {dirname}/ 磁盘上有 {len(on_disk)} 篇 .md，"
+                    f"扫描结果漏了 {len(missing)} 篇：\n"
+                    + "\n".join(f"    {m}" for m in missing)
+                )
+        assert not broken, (
+            "gitignored 目录未被完整覆盖，本 lint 失去相对 git 闸的核心优势：\n"
+            + "\n".join(broken)
         )
 
 
@@ -328,9 +366,21 @@ class TestFormatHardConstraints:
         )
 
     def test_exempt_list_stays_minimal(self, notes):
-        """豁免清单里的文件必须真的还存在 —— 修好了就该从清单里删掉。"""
+        """豁免清单里的文件必须真的还存在 —— 修好了就该从清单里删掉。
+
+        多设备兼容：入库目录的豁免项始终严格检查；`10-项目/` 整目录 gitignored，
+        各设备保留的项目不同，所以其中的豁免项只在本机存在该文件所在目录
+        （项目在本设备上）时才判定是否过时 —— 本机没有该项目不算过时，
+        保留条目以免有该项目的设备因缺少豁免而报错。
+        """
         existing = {rel for rel, _t, _f in notes}
-        stale = sorted(FORMAT_EXEMPT - existing)
+        stale = []
+        for rel in sorted(FORMAT_EXEMPT):
+            if rel in existing:
+                continue
+            if rel.startswith("10-项目/") and not (VAULT_ROOT / Path(rel).parent).is_dir():
+                continue  # 本机没有这个项目，豁免项留给其他设备
+            stale.append(rel)
         assert not stale, (
             "FORMAT_EXEMPT 里的文件已不存在，请删除对应豁免条目：\n"
             + "\n".join(f"  {s}" for s in stale)
