@@ -444,3 +444,77 @@ def test_step_skills_strict_rejects_missing_and_reports_redundancy_and_promotion
     assert report["step_skills"]["summary"]["promotion_candidates"] == 1
     assert report["step_skills"]["promotion_candidates"][0]["skill"] == "A02-步骤级"
     assert wiring_audit.main(["--strict", "--format", "json"]) == 0
+
+
+def test_provider_alignment_checks_adapter_reasoning_effort_and_deprecated_warnings(tmp_path):
+    from types import SimpleNamespace
+
+    # 1. 域 adapter 覆写 model 不支持 role.reasoning_effort -> blocking issue
+    adapter_dir = tmp_path / "00-系统" / "规则" / "video"
+    adapter_dir.mkdir(parents=True)
+    (adapter_dir / "用户体验者-视角.md").write_text(
+        "---\nmodel: gemini-3.6-flash\n---\n\n# 视角\n",
+        encoding="utf-8",
+    )
+    role_with_effort = SimpleNamespace(
+        name="用户体验者",
+        model="gemini-4-neon",
+        reasoning_effort="low",
+        vision_inputs=(),
+    )
+    res = wiring_audit._audit_provider_alignment([role_with_effort], tmp_path)
+    assert any(
+        i["kind"] == "unsupported_reasoning_effort" and i["role"] == "用户体验者(video)"
+        for i in res["issues"]
+    )
+
+    # 2. 引用结构化 deprecated: true 的 provider -> warnings 提示但不进 blocking issues
+    role_deprecated = SimpleNamespace(
+        name="旧角色",
+        model="gemini-3.5-flash",
+        reasoning_effort=None,
+        vision_inputs=(),
+    )
+    res_dep = wiring_audit._audit_provider_alignment([role_deprecated], tmp_path)
+    assert res_dep["issues"] == []
+    assert len(res_dep["warnings"]) == 1
+    assert res_dep["warnings"][0]["kind"] == "deprecated_model"
+    assert "gemini-3.6-flash" in res_dep["warnings"][0]["reason"]
+
+
+def test_discussion_node_speak_forwards_reasoning_effort_and_budget(monkeypatch):
+    from types import SimpleNamespace
+    from engine.graph import discussion
+
+    captured = {}
+    fake_role = SimpleNamespace(
+        name="创意发散者",
+        model="gemini-4-neon",
+        max_tokens=8192,
+        budget_input_tokens=45000,
+        reasoning_effort="medium",
+    )
+    monkeypatch.setattr(discussion, "load_role", lambda _: fake_role)
+    monkeypatch.setattr(discussion, "load_domain_adapter_meta", lambda *_: {})
+    monkeypatch.setattr(discussion, "_build_speaker_prompt", lambda *_: ("sys", "usr", []))
+
+    def fake_call_llm(sys_p, usr_p, **kwargs):
+        captured.update(kwargs)
+        return "发言内容"
+
+    monkeypatch.setattr(discussion, "call_llm", fake_call_llm)
+    state = {
+        "next_speaker": "创意发散者",
+        "current_round": 0,
+        "domain": "se",
+        "project": "demo",
+        "task": "t",
+        "topic": "top",
+        "participants": ["创意发散者"],
+        "messages": [],
+    }
+    discussion._node_speak(state)
+    assert captured["model"] == "gemini-4-neon"
+    assert captured["input_budget"] == 45000
+    assert captured["role_name"] == "创意发散者"
+    assert captured["reasoning_effort"] == "medium"

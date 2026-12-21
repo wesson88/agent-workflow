@@ -329,6 +329,8 @@ gpt-4o-mini:
 # 保留条目仅兼容存量音乐角色与既有测试，新角色/多模态请用下方 PAID 轨 gemini-3.6-flash / gemini-3.8-flash。
 gemini-3.5-flash:
   mode: api_only
+  deprecated: true
+  deprecated_replacement: gemini-3.6-flash
   tokenizer: chars
   context_window: 1000000
   api:
@@ -340,6 +342,8 @@ gemini-3.5-flash:
 # [DEPRECATED 2026-12-01] Google 已标记弃用，请求自动转发至 gemini-3.5-flash-lite；保留兼容。
 gemini-2.5-flash:
   mode: dual_track
+  deprecated: true
+  deprecated_replacement: gemini-3.6-flash
   prefer: auto
   tokenizer: chars
   context_window: 1000000
@@ -382,6 +386,8 @@ gemini-3.8-flash:
 # [DEPRECATED 2026-12-01] Google 已标记弃用，请求自动转发至 gemini-3.8-flash；保留兼容。
 gemini-2.5-pro:
   mode: dual_track
+  deprecated: true
+  deprecated_replacement: gemini-3.8-flash
   prefer: auto
   tokenizer: chars
   context_window: 1000000
@@ -428,6 +434,8 @@ gemini-4-neon:
 # SentencePiece 分词沿 Gemini 惯例走 chars // 2.5 估算。
 gemini-4-argon:
   mode: api_only
+  deprecated: true
+  deprecated_replacement: gemini-4-neon
   tokenizer: chars
   context_window: 1000000
   api:

@@ -537,6 +537,7 @@ def _audit_provider_alignment(
 ) -> dict[str, Any]:
     """核对角色基因及域 adapter 声明（model / reasoning_effort / vision_inputs）与 llm_providers.yaml 能力是否对齐。"""
     issues: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     root = vault_root or config.VAULT_ROOT
     for role in roles:
         try:
@@ -549,6 +550,15 @@ def _audit_provider_alignment(
                 "reason": f"model '{role.model}' 未在 llm_providers.yaml 登记",
             })
             continue
+        if prov.get("deprecated"):
+            repl = str(prov.get("deprecated_replacement") or "").strip()
+            hint = f"（建议迁移至 '{repl}'）" if repl else ""
+            warnings.append({
+                "role": role.name,
+                "model": role.model,
+                "kind": "deprecated_model",
+                "reason": f"引用了已弃用 provider '{role.model}'{hint}",
+            })
         api_cfg = prov.get("api") or {}
         if role.reasoning_effort and not (
             api_cfg.get("supports_reasoning_effort") or api_cfg.get("reasoning_effort")
@@ -600,6 +610,28 @@ def _audit_provider_alignment(
                     })
                     continue
                 eff_api = eff_prov.get("api") or {}
+                if adapter_model and eff_prov.get("deprecated"):
+                    repl = str(eff_prov.get("deprecated_replacement") or "").strip()
+                    hint = f"（建议迁移至 '{repl}'）" if repl else ""
+                    warnings.append({
+                        "role": f"{role.name}({domain_name})",
+                        "model": effective_model,
+                        "kind": "deprecated_model",
+                        "reason": f"域 adapter '{domain_name}/{adapter_path.name}' 引用已弃用 provider '{effective_model}'{hint}",
+                    })
+                if adapter_model and role.reasoning_effort and not (
+                    eff_api.get("supports_reasoning_effort") or eff_api.get("reasoning_effort")
+                ):
+                    issues.append({
+                        "role": f"{role.name}({domain_name})",
+                        "model": effective_model,
+                        "kind": "unsupported_reasoning_effort",
+                        "reason": (
+                            f"域 adapter '{domain_name}/{adapter_path.name}' 覆写 model='{effective_model}'，"
+                            f"但角色基因声明 reasoning_effort='{role.reasoning_effort}'，"
+                            f"该 provider 未声明 supports_reasoning_effort: true"
+                        ),
+                    })
                 if adapter_vision and (eff_prov.get("mode") == "cli_only" or not eff_api.get("vision")):
                     issues.append({
                         "role": f"{role.name}({domain_name})",
@@ -611,8 +643,9 @@ def _audit_provider_alignment(
                         ),
                     })
     return {
-        "summary": {"checked_roles": len(roles), "issues": len(issues)},
+        "summary": {"checked_roles": len(roles), "issues": len(issues), "warnings": len(warnings)},
         "issues": issues,
+        "warnings": warnings,
     }
 
 
@@ -1056,9 +1089,10 @@ def render_text_report(report: dict[str, Any]) -> str:
         for item in dg["manual_session"]:
             lines.append(f"      - {item['path']} (正文 L{item['body_line']}): {item['snippet']}")
 
-    pa = report.get("provider_alignment") or {"summary": {"checked_roles": 0, "issues": 0}, "issues": []}
+    pa = report.get("provider_alignment") or {"summary": {"checked_roles": 0, "issues": 0, "warnings": 0}, "issues": [], "warnings": []}
+    pa_warns = pa.get("warnings") or []
     lines.append(
-        f"\n[6] 角色基因与 Provider 能力对齐（检查 {pa['summary']['checked_roles']} 角色，冲突 {pa['summary']['issues']} 项）"
+        f"\n[6] 角色基因与 Provider 能力对齐（检查 {pa['summary']['checked_roles']} 角色，冲突 {pa['summary']['issues']} 项，弃用提示 {len(pa_warns)} 项）"
     )
     if pa["issues"]:
         lines.append("  ❌ 角色声明与 provider 能力不匹配（--strict 拦截）：")
@@ -1066,6 +1100,10 @@ def render_text_report(report: dict[str, Any]) -> str:
             lines.append(f"      - {item['role']} ({item['model']}): {item['reason']}")
     else:
         lines.append("  ✅ 全部角色 model / reasoning_effort / vision_inputs 与 provider 能力对齐。")
+    if pa_warns:
+        lines.append("  ⚠️ 仍在引用已弃用 provider（提示级，建议迁移）：")
+        for item in pa_warns:
+            lines.append(f"      - {item['role']} ({item['model']}): {item['reason']}")
 
     pc = report.get("prompt_contracts") or {
         "summary": {"total": 0, "issues": 0, "unregistered_subprocess_roles": 0},

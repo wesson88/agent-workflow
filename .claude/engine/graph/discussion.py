@@ -213,6 +213,9 @@ def _node_speak(state: DiscussionState) -> dict:
         model=effective_model,
         max_tokens=role.max_tokens,
         print_stream=True,
+        input_budget=role.budget_input_tokens,
+        role_name=role.name,
+        reasoning_effort=role.reasoning_effort,
         **extra,
     )
 
