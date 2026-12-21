@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import sys
 
 
@@ -951,44 +950,6 @@ def load_genre_primitive_block(
     return block, hint
 
 
-
-def _rule_ref_target_paths(rule_refs) -> frozenset:
-    """把角色 `rule_refs` 解析为文件路径集合（忽略 `#section` 锚点）。
-
-    用于 SE 侧 skill wikilink 去重：规则块里指向这些文件的链接不再当 skill 重复展开。
-    解析失败 / 重名的条目直接忽略（不影响加载）。
-    """
-    from engine.wikilink import parse_wikilinks, resolve_target
-
-    paths = set()
-    for ref in rule_refs or ():
-        text = str(ref)
-        links = parse_wikilinks(text) or parse_wikilinks(f'[[{text}]]')
-        for wl in links:
-            try:
-                target = resolve_target(wl.target)
-            except Exception:
-                target = None
-            if target is not None:
-                paths.add(target.resolve())
-    return frozenset(paths)
-
-
-def _resolved_link_paths(text: str) -> set:
-    """文本中所有可解析 wikilink 的目标文件路径集合（忽略锚点）。"""
-    from engine.wikilink import parse_wikilinks, resolve_target
-
-    paths = set()
-    for wl in parse_wikilinks(text or ''):
-        try:
-            target = resolve_target(wl.target)
-        except Exception:
-            target = None
-        if target is not None:
-            paths.add(target.resolve())
-    return paths
-
-
 def load_skill_block(
     role_name: str,
     task_text: str,
@@ -997,8 +958,6 @@ def load_skill_block(
     *,
     code_root=None,
     receipt: list[dict] | None = None,
-    dedup_rule_paths=None,
-    explicit_text: str | None = None,
 ) -> tuple[str, str]:
     """通用双路径 skill 加载（D1 推广用，覆盖 SE 域 5 角色）。
 
@@ -1006,12 +965,6 @@ def load_skill_block(
     - wikilink **不过滤**（无 music 命名前缀限制）—— 信任上游显式 `[[skill]]` 引用
     - wikilink **不强制 role_dir 范围** —— 允许跨目录加载（如架构师写 [[B7-...]] 给后端用）
     - 可选 `code_root` 参数：dev_backend / dev_frontend 等需扫项目代码做 file_patterns 时传入
-    - 可选 `dedup_rule_paths`（2026-12-21，仅 `assemble_user_context` 传入）：
-      角色 `rule_refs` 指向的文件路径集合。wikilink 路径中，凡**只出现在规则块里**
-      （即不在 `explicit_text` = task + 项目侧 base_context 中）且目标文件属于该集合的
-      链接，按文件路径（忽略 `#section`）跳过，不再当 skill 重复展开、也不占 12000 预算。
-      `explicit_text` 里显式点名的链接不受影响。默认 None → 行为与改动前完全一致
-      （subprocess 角色 chief_architect / dev_frontend 等直接调用不受影响）。
     """
     from engine import (
         VAULT_ROOT, discover_role_skills_scored, render_triggered_block,
@@ -1036,28 +989,9 @@ def load_skill_block(
             # 2026-07-18 huashu-demo 回归跑暴露：filter 是必填回调，传 None 会
             # TypeError → 整条 wikilink 显式路径自上线起从未生效。"不过滤"的
             # 正确写法是恒真回调。
-            wl_filter = lambda wl: True
-            if dedup_rule_paths:
-                from engine.wikilink import resolve_target as _resolve_target
-                _rule_paths = {Path(x).resolve() for x in dedup_rule_paths}
-                _explicit_paths = _resolved_link_paths(
-                    explicit_text if explicit_text is not None else (task_text or '')
-                )
-
-                def wl_filter(wl, _rp=_rule_paths, _ep=_explicit_paths):
-                    try:
-                        target = _resolve_target(wl.target)
-                    except Exception:
-                        return True
-                    if target is None:
-                        return True
-                    target = target.resolve()
-                    # 规则块里指向 rule_refs 文件的链接：跳过（不读、不占预算）
-                    return not (target in _rp and target not in _ep)
-
             result = expand_wikilinks(
                 haystack,
-                filter=wl_filter,
+                filter=lambda wl: True,
                 max_chars_per_link=3000,
                 total_char_budget=12_000,
                 max_depth=0,
@@ -1234,24 +1168,15 @@ def assemble_user_context(
             role.name, task, base_context, receipt=skill_receipt,
         )
     else:
-        # se 侧**刻意未改**：它的 filter 是 `lambda wl: True`（允许跨目录，
-        # 如架构师写 [[B7-…]] 给后端用），rule_block 里的 wikilink 因此也会被
-        # 展开。2026-08-27 实测 10 个 se 角色，rule_block 含 16-72 个 wikilink、
-        # 其中 4-15 个可展开；产品经理 / UI设计师 / UX设计师 更是 4/4 全是
-        # 规则文档被当 skill 再注一遍（`通用执行原则` 3040 char 已经在 rule_block
-        # 里了，又以 `=== Skill (wikilink:…) ===` 进来一次），吃掉整个 12000 额度。
-        # 同一类问题、量比 music 更大，但改法影响 se 全域 → 待单独拍板，不顺手改。
-        # 2026-12-21 已拍板并实施（只去重、不改 filter 的跨目录语义）：
-        #   规则块里的 wikilink，若其目标**文件**（忽略 #section）已在本角色
-        #   `rule_refs` 中 —— 包括 `F-<角色>` 索引本身和 `通用执行原则` 等规则文档
-        #   —— 不再当 skill 重复展开；索引 §6 里的叶子技能、以及不在 rule_refs 中的
-        #   二级规则文档（如 `通用执行原则` 里的 `[[角色定义依据]]`）照常展开。
-        #   task / 项目侧 base_context 里显式点名的链接保留。起因：产品经理挂载
-        #   `F-产品经理` 后，重复注入的索引全文 + `通用执行原则` 挤掉了 `角色定义依据`。
+        # 2026-12-21 对齐 music 域与 chief_architect / dev_frontend 的封闭规则：
+        # **召回只看项目侧文本（task + base_context）；rule_block 与 F-<角色> 索引
+        # 只供角色阅读挑选，不参与 wikilink 展开或 keyword 召回。**
+        # 原先传 `context`（含 rule_block）会导致 SE 各角色无条件把 F-<角色> §6 排头
+        # 5–8 篇技能与通用执行原则的延伸阅读链接全部展开至吃满 12000 预算；改为传
+        # `base_context` 后，按业务需求点名 / 关键词 / 常驻级精准加载，也不再需要
+        # `dedup_rule_paths` 补丁。
         skill_block, hints["skill"] = load_skill_block(
-            role.name, task, context, code_root=code_root, receipt=skill_receipt,
-            dedup_rule_paths=_rule_ref_target_paths(role.rule_refs),
-            explicit_text=(task or '') + '\n' + (base_context or ''),
+            role.name, task, base_context, code_root=code_root, receipt=skill_receipt,
         )
     if skill_block:
         context = context + "\n\n" + skill_block

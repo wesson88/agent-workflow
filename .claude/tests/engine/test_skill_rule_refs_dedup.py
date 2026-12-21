@@ -1,12 +1,9 @@
-"""
-test_skill_rule_refs_dedup.py — SE 侧 skill wikilink 去重（2026-12-21）
+"""SE 侧 assemble_user_context 技能召回隔离规则块的回归测试。
 
-背景：assemble_user_context 的 SE 分支把已拼上 rule_block 的 context 交给
-load_skill_block 扫 wikilink，rule_block 里指向 rule_refs 文件的链接（F-<角色> 索引、
-通用执行原则 等）被当 skill 再展开一遍，挤占 12000 预算。产品经理挂载 F-产品经理 后
-[[角色定义依据]] 因此被挤出。修复：规则块里目标文件已在本角色 rule_refs 中的链接
-（按文件路径、忽略 #section）跳过；索引 §6 叶子技能、不在 rule_refs 的二级规则文档、
-以及 task / 项目侧文本显式点名的链接照常展开。
+封闭规则（与 music 域一致）：
+  skill 召回（wikilink 展开与 keyword 触发）只看项目侧文本（task + base_context），
+  不看 rule_block。F-<角色> §6 索引清单与规则文档里的延伸阅读链接只供阅读参考，
+  不被引擎误判为"已点名技能"整批展开；按业务任务点名、关键词或常驻级精准加载。
 """
 
 from __future__ import annotations
@@ -17,43 +14,62 @@ from pathlib import Path
 import pytest
 
 from engine import ability_loader as al
+from engine import wikilink
+import engine
+
 
 ROLE = '产品经理'
 
 
-def _write(p: Path, text: str) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding='utf-8')
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
 
 
-def _pad(marker: str, n: int = 2900) -> str:
-    return marker + '\n' + ('填充内容。' * ((n // 5) + 1))[:n]
+def _pad(label: str, n: int = 800) -> str:
+    return f'{label} ' + ('内容' * (n // 2))
 
 
-@pytest.fixture
-def dedup_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import engine
-    from engine import wikilink
-
+@pytest.fixture()
+def isolated_se_vault(tmp_path, monkeypatch):
     rules = tmp_path / '00-系统' / '规则'
     skills = tmp_path / '20-知识' / '角色技能' / 'se'
-    _write(skills / 'F-产品经理.md',
-           '---\ntype: index\n---\n# F-产品经理\n\n## 1. 定位\n\nINDEX_BODY_MARKER\n\n'
-           '## 6. 工程参考 skill（1 条，产品经理域）\n\n- [[M01-叶子技能]]\n')
-    _write(skills / ROLE / 'M01-叶子技能.md',
-           '---\ntrigger:\n  keywords: []\n---\n# M01\n\n## 核心约束\n\n' + _pad('LEAF_M01_MARKER'))
-    _write(rules / '通用执行原则.md',
-           '---\n---\n# 通用执行原则\n\n' + _pad('RULE_GENERAL_MARKER')
-           + '\n\n参见 [[通用角色扩展原则]]、[[编排器设计原则]]、[[角色定义依据]]。\n')
-    for stem, marker in [('通用角色扩展原则', 'SECONDARY_EXT_MARKER'),
-                         ('编排器设计原则', 'SECONDARY_ORCH_MARKER'),
-                         ('角色定义依据', 'SECONDARY_BASIS_MARKER')]:
-        _write(rules / f'{stem}.md', '---\n---\n# ' + stem + '\n\n' + _pad(marker))
-    (skills / ROLE).mkdir(parents=True, exist_ok=True)
+    _write(
+        skills / 'F-产品经理.md',
+        '---\ntype: domain_primitive\n---\n# F-产品经理\n\n'
+        '## 6. 工程参考 skill（3 条，产品经理域）\n\n'
+        '- [[M01-需求文档写作]] — PRD 协作撰写\n'
+        '- [[M02-定价策略分析]] — 商业化定价\n'
+        '- [[M03-底线红线]] — 常驻红线\n',
+    )
+    _write(
+        skills / ROLE / 'M01-需求文档写作.md',
+        '---\ntype: skill\nrole: 产品经理\nskill_id: M01\n'
+        'trigger:\n  always: false\n  keywords:\n    - 协作写PRD\n  file_patterns: []\n---\n'
+        '# M01\n\n' + _pad('LEAF_M01_MARKER'),
+    )
+    _write(
+        skills / ROLE / 'M02-定价策略分析.md',
+        '---\ntype: skill\nrole: 产品经理\nskill_id: M02\n'
+        'trigger:\n  always: false\n  keywords:\n    - 订阅定价\n  file_patterns: []\n---\n'
+        '# M02\n\n' + _pad('LEAF_M02_MARKER'),
+    )
+    _write(
+        skills / ROLE / 'M03-底线红线.md',
+        '---\ntype: skill\nrole: 产品经理\nskill_id: M03\n'
+        'trigger:\n  always: true\n  keywords: []\n  file_patterns: []\n---\n'
+        '# M03\n\n' + _pad('ALWAYS_M03_MARKER'),
+    )
+    _write(
+        rules / '通用执行原则.md',
+        '---\n---\n# 通用执行原则\n\n' + _pad('RULE_GENERAL_MARKER')
+        + '\n\n参见 [[通用角色扩展原则]]、[[编排器设计原则]]、[[角色定义依据]]。\n',
+    )
+    for stem in ('通用角色扩展原则', '编排器设计原则', '角色定义依据'):
+        _write(rules / f'{stem}.md', f'---\n---\n# {stem}\n\n' + _pad(stem))
 
     monkeypatch.setattr(engine, 'VAULT_ROOT', tmp_path)
     monkeypatch.setattr(wikilink, 'VAULT_ROOT', tmp_path)
-    monkeypatch.setenv('AGENT_SKILL_RECALL', 'explicit_only')
     monkeypatch.delenv('AGENT_RUN_ID', raising=False)
     wikilink.invalidate_cache()
     yield tmp_path
@@ -62,80 +78,65 @@ def dedup_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 class _PMRole:
     name = ROLE
-    domain = 'se'
+    domain = '技术开发'
     rule_refs = (
-        '[[F-产品经理#6. 工程参考 skill（1 条，产品经理域）]]',
+        '[[F-产品经理#6. 工程参考 skill（3 条，产品经理域）]]',
         '[[通用执行原则]]',
     )
 
 
-def _skill_names(ctx: str) -> list[str]:
+def _wikilink_names(ctx: str) -> list[str]:
     return re.findall(r'^=== Skill \(wikilink:\[\[(.*?)\]\]', ctx, flags=re.M)
 
 
-class TestRuleRefPaths:
-    def test_resolves_by_file_ignoring_section(self, dedup_vault):
-        paths = al._rule_ref_target_paths(_PMRole.rule_refs)
-        assert paths == frozenset({
-            (dedup_vault / '20-知识' / '角色技能' / 'se' / 'F-产品经理.md').resolve(),
-            (dedup_vault / '00-系统' / '规则' / '通用执行原则.md').resolve(),
-        })
-
-    def test_empty_and_unresolved(self, dedup_vault):
-        assert al._rule_ref_target_paths(()) == frozenset()
-        assert al._rule_ref_target_paths(('[[不存在的文档#1]]',)) == frozenset()
+def _all_skill_headers(ctx: str) -> list[str]:
+    return re.findall(r'^=== Skill .*$', ctx, flags=re.M)
 
 
-class TestAssembleDedup:
-    def test_index_and_rule_docs_not_reexpanded_secondary_kept(self, dedup_vault):
-        ctx, hints = al.assemble_user_context(_PMRole(), '整理需求', '', domain='se')
-        names = _skill_names(ctx)
-        assert 'F-产品经理' not in names
-        assert '通用执行原则' not in names
-        assert 'M01-叶子技能' in names
-        assert '角色定义依据' in names, f'角色定义依据 被挤出：{names}'
-        assert {'通用角色扩展原则', '编排器设计原则'} <= set(names)
-        # 规则块本身仍按 rule_refs 注入
-        assert '=== [[通用执行原则]] ===' in ctx
+class TestSERuleBlockIsolation:
+    def test_rule_block_index_and_secondary_rules_not_expanded(
+        self, isolated_se_vault, monkeypatch,
+    ):
+        monkeypatch.setenv('AGENT_SKILL_RECALL', 'explicit_only')
+        ctx, hints = al.assemble_user_context(_PMRole(), '整理普通需求', '', domain='se')
+        # rule_refs 正常注入，但不把其中的索引和二级延伸阅读当 skill 展开
         assert '按章节注入 2/2 段' in hints['rule_refs']
+        assert _wikilink_names(ctx) == []
+        # 仅常驻级 M03 通过 keyword(always) 路径加载
+        assert 'ALWAYS_M03_MARKER' in ctx
+        assert 'LEAF_M01_MARKER' not in ctx
+        assert 'LEAF_M02_MARKER' not in ctx
+        assert '=== Skill (wikilink:[[角色定义依据]]' not in ctx
 
-    def test_explicit_task_wikilink_to_rule_doc_preserved(self, dedup_vault):
-        ctx, _ = al.assemble_user_context(
-            _PMRole(), '请按 [[通用执行原则]] 和 [[F-产品经理]] 执行', '', domain='se',
+    def test_different_business_explicit_wikilinks_load_different_skills(
+        self, isolated_se_vault, monkeypatch,
+    ):
+        monkeypatch.setenv('AGENT_SKILL_RECALL', 'explicit_only')
+        ctx_a, _ = al.assemble_user_context(
+            _PMRole(), '按 [[M01-需求文档写作]] 起草 PRD', '', domain='se',
         )
-        names = _skill_names(ctx)
-        assert '通用执行原则' in names
-        assert 'F-产品经理' in names
-
-    def test_explicit_base_context_wikilink_preserved(self, dedup_vault):
-        ctx, _ = al.assemble_user_context(
-            _PMRole(), '整理需求', '上游产物点名 [[通用执行原则]]', domain='se',
+        ctx_b, _ = al.assemble_user_context(
+            _PMRole(), '评估商业化方案', '上游要求参考 [[M02-定价策略分析]]', domain='se',
         )
-        assert '通用执行原则' in _skill_names(ctx)
+        assert _wikilink_names(ctx_a) == ['M01-需求文档写作']
+        assert 'LEAF_M01_MARKER' in ctx_a and 'LEAF_M02_MARKER' not in ctx_a
+        assert _wikilink_names(ctx_b) == ['M02-定价策略分析']
+        assert 'LEAF_M02_MARKER' in ctx_b and 'LEAF_M01_MARKER' not in ctx_b
 
+    def test_auto_keyword_mode_not_polluted_by_rule_block(
+        self, isolated_se_vault, monkeypatch,
+    ):
+        monkeypatch.setenv('AGENT_SKILL_RECALL', 'auto')
+        # 普通任务不命中 M01/M02 关键词，即便 F-产品经理 摘要里有 PRD/定价字样也不误触发
+        ctx_plain, _ = al.assemble_user_context(_PMRole(), '梳理用户反馈', '', domain='se')
+        assert 'LEAF_M01_MARKER' not in ctx_plain
+        assert 'LEAF_M02_MARKER' not in ctx_plain
+        assert 'ALWAYS_M03_MARKER' in ctx_plain
 
-class TestLoadSkillBlockDefaultUnchanged:
-    def test_default_args_still_expand_rule_links(self, dedup_vault):
-        """subprocess 角色直接调用（不传新参数）→ 行为与改动前一致。"""
-        upstream = ('=== [[F-产品经理#6. 工程参考 skill（1 条，产品经理域）]] ===\n- [[M01-叶子技能]]\n\n'
-                    '=== [[通用执行原则]] ===\n参见 [[角色定义依据]]')
-        block, hint = al.load_skill_block(ROLE, '整理需求', upstream_text=upstream, domain='se')
-        names = _skill_names(block)
-        assert 'F-产品经理' in names
-        assert '通用执行原则' in names
-        assert 'M01-叶子技能' in names
-
-    def test_dedup_paths_skip_only_non_explicit(self, dedup_vault):
-        upstream = ('=== [[通用执行原则]] ===\n参见 [[角色定义依据]]')
-        paths = al._rule_ref_target_paths(_PMRole.rule_refs)
-        block, _ = al.load_skill_block(
-            ROLE, '整理需求', upstream_text=upstream, domain='se',
-            dedup_rule_paths=paths, explicit_text='整理需求',
-        )
-        names = _skill_names(block)
-        assert '通用执行原则' not in names and '角色定义依据' in names
-        block2, _ = al.load_skill_block(
-            ROLE, '看 [[通用执行原则]]', upstream_text=upstream, domain='se',
-            dedup_rule_paths=paths, explicit_text='看 [[通用执行原则]]',
-        )
-        assert '通用执行原则' in _skill_names(block2)
+        # 不同业务关键词分别命中不同技能
+        ctx_prd, _ = al.assemble_user_context(_PMRole(), '需要协作写PRD', '', domain='se')
+        ctx_price, _ = al.assemble_user_context(_PMRole(), '设计订阅定价阶梯', '', domain='se')
+        assert 'LEAF_M01_MARKER' in ctx_prd and 'LEAF_M02_MARKER' not in ctx_prd
+        assert 'LEAF_M02_MARKER' in ctx_price and 'LEAF_M01_MARKER' not in ctx_price
+        assert len(_all_skill_headers(ctx_prd)) == 2  # M01 + always M03
+        assert len(_all_skill_headers(ctx_price)) == 2  # M02 + always M03
