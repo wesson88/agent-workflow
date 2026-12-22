@@ -961,6 +961,43 @@ def load_genre_primitive_block(
 _SE_SKILL_STEM_RE = re.compile(r"^(?:TL|PM|A|B|F|M)\d+-")
 
 
+def is_video_skill_wikilink(wl, vault_root=None) -> bool:
+    """wikilink 是否指向一篇 video 域角色技能（位于 20-知识/角色技能/video/<角色>/ 下）。"""
+    from engine.wikilink import resolve_target
+    from engine.config import VAULT_ROOT as _CFG_VAULT_ROOT
+
+    target = (getattr(wl, "target", "") or "").strip()
+    if not target:
+        return False
+    stem = target.replace("\\", "/").rsplit("/", 1)[-1]
+    if stem.endswith(".md"):
+        stem = stem[:-3]
+    root = Path(vault_root) if vault_root is not None else _CFG_VAULT_ROOT
+    try:
+        path = resolve_target(target, root)
+    except Exception:
+        return False
+    if path is not None and "/" not in target.replace("\\", "/"):
+        try:
+            Path(path).resolve().relative_to(root.resolve())
+        except ValueError:
+            vdir = root / "20-知识" / "角色技能" / "video"
+            hits = [q for q in vdir.rglob(f"{stem}.md")] if vdir.is_dir() else []
+            path = hits[0] if len(hits) == 1 else None
+    if path is None:
+        return False
+    try:
+        rel = Path(path).resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        return False
+    return (
+        len(rel.parts) >= 4
+        and rel.parts[0] == "20-知识"
+        and rel.parts[1] == "角色技能"
+        and rel.parts[2] == "video"
+    )
+
+
 def is_se_skill_wikilink(wl, vault_root=None) -> bool:
     """wikilink 是否指向一篇 SE 角色技能（按 stem 命名 + 所在目录判定）。"""
     from engine.wikilink import resolve_target
@@ -1282,7 +1319,10 @@ def load_skill_block(
                 # 当作技能注入（原先 filter 恒真会把它们展开进 skill 块）。
                 filter=(
                     (lambda wl: is_se_skill_wikilink(wl, VAULT_ROOT))
-                    if domain == "se" else (lambda wl: True)
+                    if domain == "se"
+                    else (lambda wl: is_video_skill_wikilink(wl, VAULT_ROOT))
+                    if domain == "video"
+                    else (lambda wl: True)
                 ),
                 # 2026-12-22：发现阶段不按 3000/12000 裁剪，预算在收齐全部技能正文后
                 # 统一按 16,000 动态注水分配（见 fit_skill_payloads）。
@@ -1442,7 +1482,8 @@ def assemble_user_context(
     """user 侧能力块单点组装：base + rule_refs + skill 双路径 + 域 adapter。
 
     skill 路由（封闭规则）：role.domain == "music" → genre loader（命名过滤
-    + 本角色目录限定）；其余 → 通用 loader（domain="se"）。
+    + 本角色目录限定）；role.domain == "video" → 通用 loader（domain="video"）；
+    其余 → 通用 loader（domain="se"）。
     music 域额外走一遍 primitive 通道（独立预算，按 `consumed_by` 收范围 ——
     2026-08-26 只有 音乐总监 / 作曲 / 编曲 声明消费，其余角色自然跳过）。
     返回 (context, hints)；hints 按机制给一句话（调用方统一打日志）。
@@ -1490,8 +1531,10 @@ def assemble_user_context(
         # 5–8 篇技能与通用执行原则的延伸阅读链接全部展开至吃满 12000 预算；改为传
         # `base_context` 后，按业务需求点名 / 关键词 / 常驻级精准加载，也不再需要
         # `dedup_rule_paths` 补丁。
+        skill_domain = "video" if getattr(role, "domain", "") == "video" else "se"
         skill_block, hints["skill"] = load_skill_block(
-            role.name, task, base_context, code_root=code_root, receipt=skill_receipt,
+            role.name, task, base_context, domain=skill_domain,
+            code_root=code_root, receipt=skill_receipt,
         )
     if skill_block:
         context = context + "\n\n" + skill_block
