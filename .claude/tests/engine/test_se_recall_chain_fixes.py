@@ -270,3 +270,26 @@ def test_architect_subprocess_receives_step_skills(vault: Path, tmp_path: Path):
     out = proc.stdout + proc.stderr
     assert "skill_trigger" in out, out
     assert "union=2" in out, out
+
+
+# ── PM 前缀（产品经理技能 M01 → PM01 改名）─────────────────────
+def test_is_se_skill_wikilink_accepts_pm_prefix_and_legacy_m(vault: Path):
+    from types import SimpleNamespace
+
+    _write(
+        vault / SE / "产品经理" / "PM01-结构化协作文档撰写与读者测试.md",
+        "---\ntype: skill\nskill_id: PM01\n---\nPM01 内容",
+    )
+    _write(
+        vault / SE / "产品经理" / "M09-旧前缀兼容.md",
+        "---\ntype: skill\nskill_id: M09\n---\nM09 内容",
+    )
+    # stem 索引带 lru_cache：前面的用例已建过索引，新写入的文件需清缓存后才可见
+    wl_mod.invalidate_cache()
+    assert is_se_skill_wikilink(
+        SimpleNamespace(target="PM01-结构化协作文档撰写与读者测试"), vault
+    ) is True
+    # 旧 M<N>- 前缀保持向后兼容
+    assert is_se_skill_wikilink(SimpleNamespace(target="M09-旧前缀兼容"), vault) is True
+    # 非技能笔记仍不识别
+    assert is_se_skill_wikilink(SimpleNamespace(target="PRD"), vault) is False

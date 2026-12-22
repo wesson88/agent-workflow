@@ -952,12 +952,13 @@ def load_genre_primitive_block(
     return block, hint
 
 
-# SE 角色技能文件命名：A<N>- / TL<N>- / B<N>- / F<N>- / M<N>-（产品经理）。
+# SE 角色技能文件命名：A<N>- / TL<N>- / B<N>- / F<N>- / PM<N>-（产品经理，
+# 2026-12-22 由 M<N>- 改名；旧 M<N>- 仍兼容识别）。
 # 2026-12-22：跨角色显式点名（如后端任务卡里的 [[TL01-…]] / [[A02-…]]）不应被
 # 角色前缀过滤静默丢弃；但 load_skill_block 的 wikilink 通道原本「不过滤」，会把
 # [[PRD]] / [[系统设计]] 等非技能笔记也当技能展开。统一判定：target 的 stem 符合
 # SE 技能命名，且解析结果落在 20-知识/角色技能/ 下。
-_SE_SKILL_STEM_RE = re.compile(r"^(?:TL|A|B|F|M)\d+-")
+_SE_SKILL_STEM_RE = re.compile(r"^(?:TL|PM|A|B|F|M)\d+-")
 
 
 def is_se_skill_wikilink(wl, vault_root=None) -> bool:

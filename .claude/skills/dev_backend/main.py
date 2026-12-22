@@ -81,7 +81,7 @@ def _load_task_skills(
         result = expand_wikilinks(
             task_text, VAULT_ROOT,
             # 2026-12-22：本角色 B<N>- 之外，也接受显式点名的跨角色 SE 技能
-            # （TL*/A*/F*/M*），但只限 20-知识/角色技能/ 下的技能文件。
+            # （TL*/A*/F*/PM*，兼容旧 M*），但只限 20-知识/角色技能/ 下的技能文件。
             filter=lambda wl: bool(_BACKEND_SKILL_RE.search(wl.target))
             or is_se_skill_wikilink(wl, VAULT_ROOT),
             # 2026-12-22：发现阶段不裁剪，预算收齐后统一按 16,000 动态注水分配。

@@ -345,7 +345,7 @@ def build_task_skill_block(
     root = vault_root if vault_root is not None else _VAULT_ROOT
 
     # side → 本侧 skill 文件名前缀。
-    # 2026-12-22：summary 里显式点名的其它 SE 角色技能（TL* / A* / 对侧 B* / F* / M*）
+    # 2026-12-22：summary 里显式点名的其它 SE 角色技能（TL* / A* / 对侧 B* / F* / PM*，兼容旧 M*）
     # 也注入 Detail call —— 技术主管角色基因约定 summary 用 [[TL01-xxx]] 声明依赖，
     # 旧实现按前缀把 TL*/A* 静默跳过。仍要求解析结果落在 20-知识/角色技能/ 下。
     allowed_prefixes: tuple[str, ...] = {
