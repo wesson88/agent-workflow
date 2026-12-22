@@ -18,7 +18,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from ..ability_loader import load_domain_adapter
+from ..ability_loader import load_domain_adapter, load_domain_adapter_meta
 from ..config import VAULT_ROOT
 from ..llm import call_llm
 from ..obsidian_io import atomic_write_text
@@ -70,6 +70,16 @@ def critique(critic: str, target: str, project: str, domain: str | None,
              docs: dict[Path, str | None], round_no: int) -> tuple[int | None, str]:
     role = load_role(critic)
     adapter, _ = load_domain_adapter(role.name, domain)
+    adapter_meta = load_domain_adapter_meta(role.name, domain)
+    effective_model = str(adapter_meta.get("model") or "").strip() or role.model
+    vision_entries = list(role.vision_inputs) + [
+        str(e) for e in (adapter_meta.get("vision_inputs") or [])
+        if str(e) not in role.vision_inputs
+    ]
+    attachments, vision_note = [], ""
+    if vision_entries:
+        from ..role_runner import prepare_vision_inputs
+        attachments, vision_note = prepare_vision_inputs(domain or role.domain, project, vision_entries)
     system = (
         f"## 角色摘要\n角色：{role.name}\n风格：{role.style}\n\n{role.body.strip()}{adapter}\n\n"
         "## 本场约束（覆盖默认行为）\n"
@@ -82,9 +92,21 @@ def critique(critic: str, target: str, project: str, domain: str | None,
     body = "\n\n".join(
         f"### 📄 {p.relative_to(VAULT_ROOT).as_posix()}\n\n{text}" for p, text in docs.items() if text
     ) or "（本轮无产物）"
-    user = f"# 待评审：{target}（第 {round_no} 次评审）\n项目：{project}\n\n{body}\n\n---\n请按格式输出评分与问题单："
-    text = call_llm(system, user, model=role.model, max_tokens=role.max_tokens,
-                    print_stream=False, role_name=role.name)
+    user = (
+        f"# 待评审：{target}（第 {round_no} 次评审）\n项目：{project}\n\n"
+        f"{body}\n\n{vision_note}---\n请按格式输出评分与问题单："
+    )
+    extra = {"attachments": attachments} if attachments else {}
+    text = call_llm(
+        system, user,
+        model=effective_model,
+        max_tokens=role.max_tokens,
+        print_stream=False,
+        input_budget=role.budget_input_tokens,
+        role_name=role.name,
+        reasoning_effort=role.reasoning_effort,
+        **extra,
+    )
     return parse_score(text), text
 
 
