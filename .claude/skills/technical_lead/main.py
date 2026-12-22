@@ -261,6 +261,8 @@ def _split_oversized_detail(
         rel_resolved = rel_path.replace("{project}", project)
         dest = resolve_path(rel_resolved, project)
         content = enforce_output_limits(content, ROLE, dest.name, LIMIT_CHARS)
+        if f"给{side}" in dest.name and "索引" not in dest.name:
+            content = _carry_plan_skill_links(content, original_content)
         write_output_atomic(dest, content)
         print(f"[{ROLE}] ✅ 二次拆分子任务写入: {dest}")
         new_written.append(rel_resolved)
@@ -653,6 +655,7 @@ def _run_pass_split(
                 written.append(rel_target)
                 continue
             content = enforce_output_limits(detail_raw, ROLE, dest.name, LIMIT_CHARS)
+            content = _carry_plan_skill_links(content, summary)
             write_output_atomic(dest, content)
             print(f"[{ROLE}] ⚠️ {side} Detail ({tid}) 无 FILE 标签，raw 直写: {dest}",
                   file=sys.stderr)
@@ -669,6 +672,7 @@ def _run_pass_split(
             )
             if is_instruction:
                 content = enforce_output_limits(content, ROLE, dest.name, LIMIT_CHARS)
+                content = _carry_plan_skill_links(content, summary)
 
             # ── 二次拆分触发：体积 或 工时超阈值 ─────────────────────────
             needs_split = is_instruction and (
@@ -700,6 +704,47 @@ def _run_pass_split(
 
 
 # 向后兼容别名（旧 marker 路径 → 新统一接口）
+_SKILL_CARRY_HEADING = "## 依赖技能（技术主管 Plan 点名）"
+
+
+def _carry_plan_skill_links(content: str, summary: str, vault_root: Path | None = None) -> str:
+    """把 Plan summary 里点名的 SE 技能 wikilink 确定性地带进任务卡正文。
+
+    2026-12-22：Detail call 的 prompt 只把 summary 作为「摘要」给模型看，没有要求
+    把其中的 [[skill]] 写进任务卡；后端只从任务卡正文读 wikilink，前端也只从任务卡
+    正文读。模型一旦没复述，下游就收不到技术主管点名的技能。这里在落盘前补齐
+    任务卡里缺失的技能链接（已存在的不重复），只接受能解析到 20-知识/角色技能/
+    的 SE 技能链接。
+    """
+    from types import SimpleNamespace
+    from engine.ability_loader import is_se_skill_wikilink
+
+    wanted: list[str] = []
+    for wl in parse_wikilinks(summary or ""):
+        stem = wl.target.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".md")
+        if stem in wanted:
+            continue
+        if is_se_skill_wikilink(SimpleNamespace(target=wl.target), vault_root or VAULT_ROOT):
+            wanted.append(stem)
+    if not wanted:
+        return content
+    present = {
+        wl.target.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".md")
+        for wl in parse_wikilinks(content or "")
+    }
+    missing = [s for s in wanted if s not in present]
+    if not missing:
+        return content
+    lines = "\n".join(f"- [[{s}]]" for s in missing)
+    return (
+        content.rstrip()
+        + f"\n\n{_SKILL_CARRY_HEADING}\n\n"
+        + "以下技能由技术主管在任务拆分时为本任务点名，实施时须遵循：\n"
+        + lines
+        + "\n"
+    )
+
+
 def _run_backend_pass_split(
     system_prompt: tuple[str, str],
     base_prompt: str,

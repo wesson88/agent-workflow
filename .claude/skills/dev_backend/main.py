@@ -41,7 +41,10 @@ from engine import (
     load_role,
 )
 from engine.config import project_code_root as _project_code_root
-from engine.ability_loader import _receipt_item, _record_skill_block_receipt
+from engine.ability_loader import (
+    _receipt_item, _record_skill_block_receipt, is_se_skill_wikilink,
+    fit_skill_payloads, SKILL_DISCOVERY_CHARS, TOTAL_SKILL_BUDGET,
+)
 
 ROLE = "后端工程师"
 
@@ -77,9 +80,13 @@ def _load_task_skills(
     try:
         result = expand_wikilinks(
             task_text, VAULT_ROOT,
-            filter=lambda wl: bool(_BACKEND_SKILL_RE.search(wl.target)),
-            max_chars_per_link=3000,
-            total_char_budget=12_000,
+            # 2026-12-22：本角色 B<N>- 之外，也接受显式点名的跨角色 SE 技能
+            # （TL*/A*/F*/M*），但只限 20-知识/角色技能/ 下的技能文件。
+            filter=lambda wl: bool(_BACKEND_SKILL_RE.search(wl.target))
+            or is_se_skill_wikilink(wl, VAULT_ROOT),
+            # 2026-12-22：发现阶段不裁剪，预算收齐后统一按 16,000 动态注水分配。
+            max_chars_per_link=SKILL_DISCOVERY_CHARS,
+            total_char_budget=SKILL_DISCOVERY_CHARS,
             max_depth=0,
             on_unresolved="warn",
         )
@@ -94,18 +101,23 @@ def _load_task_skills(
 
     wikilink_loaded: list[str] = []
     wikilink_parts: list[str] = []
-    for e in result.expansions:
-        if e.reason == "ok" and e.content:
-            wikilink_loaded.append(e.wikilink.target)
-            wikilink_parts.append(
-                f"=== Skill 引用: [[{e.wikilink.target}]] "
-                f"({e.path.name if e.path else '?'}) ===\n{e.content}"
-            )
-            if e.path:
-                receipt.append(_receipt_item(
-                    e.path, e.content, source="wikilink", tier="full",
-                    truncated="…（截断：" in e.content,
-                ))
+    ok_expansions = [e for e in result.expansions if e.reason == "ok" and e.content]
+    fitted = fit_skill_payloads(
+        [e.content for e in ok_expansions], label=f"{ROLE}:task_skills",
+    )
+    for e, content in zip(ok_expansions, fitted):
+        if content is None:
+            continue
+        wikilink_loaded.append(e.wikilink.target)
+        wikilink_parts.append(
+            f"=== Skill 引用: [[{e.wikilink.target}]] "
+            f"({e.path.name if e.path else '?'}) ===\n{content}"
+        )
+        if e.path:
+            receipt.append(_receipt_item(
+                e.path, content, source="wikilink", tier="full",
+                truncated=content != e.content,
+            ))
 
     wikilink_block = ""
     if wikilink_parts:
@@ -130,7 +142,20 @@ def _load_task_skills(
         t.rsplit("/", 1)[-1].removesuffix(".md") for t in wikilink_loaded
     }
     dedup_hits = [(p, r) for p, r in hits if p.stem not in wikilink_stems]
-    keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
+    # 2026-12-22：keyword 通道取消单篇 3000 硬截；与 wikilink 通道共用 16,000 预算。
+    _wl_used = sum(
+        len(part.split("\n", 1)[1]) for part in wikilink_parts if "\n" in part
+    )
+    _kw_budget = max(0, TOTAL_SKILL_BUDGET - _wl_used)
+    if _kw_budget <= 0:
+        keyword_block, keyword_loaded = "", []
+    else:
+        from engine.ability_loader import render_triggered_block_waterfill
+        keyword_block, keyword_loaded = render_triggered_block_waterfill(
+            dedup_hits, receipt=receipt,
+            total_budget=_kw_budget,
+            label=f"{ROLE}:trigger",
+        )
 
     # ── 3. 合并 + 日志 ──────────────────────────────────────
     skill_block = wikilink_block + keyword_block

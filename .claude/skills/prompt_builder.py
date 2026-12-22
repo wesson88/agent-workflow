@@ -315,8 +315,8 @@ def build_task_skill_block(
     skill_stems_or_paths: list[str],
     side: str,
     vault_root: "Path | None" = None,
-    max_chars_per_skill: int = 3000,
-    total_budget: int = 12_000,
+    max_chars_per_skill: int | None = None,
+    total_budget: int | None = None,
     receipt: list[dict] | None = None,
 ) -> str:
     """按任务命中的 wikilink 列表，读取对应 skill 文件并组装注入块。
@@ -328,8 +328,11 @@ def build_task_skill_block(
       skill_stems_or_paths  — wikilink target 列表（stem 或 vault 相对路径）
       side                  — 当前任务归属侧
       vault_root            — 可选，测试时传 tmp_path；默认用 engine.config.VAULT_ROOT
-      max_chars_per_skill   — 单个 skill 文件的字符截断上限
-      total_budget          — 所有 skill 合计字符上限
+      max_chars_per_skill   — 兼容参数：显式传入时仍按旧的单篇上限硬截；
+                              默认 None = 不设单篇上限，由动态注水分配
+      total_budget          — 所有 skill 合计字符上限；默认 None = 16,000
+                              （2026-12-22 起：先算总量，未超不截；超出按注水
+                              分配，短篇保满、长篇均分余量，并在标题/段落边界截断）
 
     返回可直接拼入 system prompt 的字符串（无命中时返回空串）。
     """
@@ -341,25 +344,35 @@ def build_task_skill_block(
 
     root = vault_root if vault_root is not None else _VAULT_ROOT
 
-    # side → 允许的 skill 文件名前缀
+    # side → 本侧 skill 文件名前缀。
+    # 2026-12-22：summary 里显式点名的其它 SE 角色技能（TL* / A* / 对侧 B* / F* / M*）
+    # 也注入 Detail call —— 技术主管角色基因约定 summary 用 [[TL01-xxx]] 声明依赖，
+    # 旧实现按前缀把 TL*/A* 静默跳过。仍要求解析结果落在 20-知识/角色技能/ 下。
     allowed_prefixes: tuple[str, ...] = {
         "后端": ("B",),
         "前端": ("F",),
     }.get(side, ())
 
-    parts: list[str] = []
-    total = 0
+    from engine.ability_loader import fit_skill_payloads, TOTAL_SKILL_BUDGET
+
+    if total_budget is None:
+        total_budget = TOTAL_SKILL_BUDGET
+
+    # 2026-12-22：先收齐全部命中技能，再按总量统一分配预算（原先逐篇 3000 硬截、
+    # 顺序扣减 12000，长篇在预算闲置时也被砍尾）。
+    selected: list[tuple[str, object, str]] = []
+    seen_paths: set[str] = set()
 
     for target in skill_stems_or_paths:
-        if total >= total_budget:
-            break
-
         # 提取 stem（完整路径取最后一段）
         stem = target.split("/")[-1]
 
-        # 前缀过滤
+        # 前缀过滤：本侧前缀直接放行；其它前缀仅当是显式点名的 SE 角色技能时放行
         if allowed_prefixes and not any(stem.startswith(p) for p in allowed_prefixes):
-            continue
+            from types import SimpleNamespace
+            from engine.ability_loader import is_se_skill_wikilink
+            if not is_se_skill_wikilink(SimpleNamespace(target=target), root):
+                continue
 
         # 解析路径（使用 engine.wikilink resolve）
         path = resolve_target(target, vault_root=root)
@@ -375,31 +388,27 @@ def build_task_skill_block(
 
         _, body = split_frontmatter(raw)
         body = body.strip()
-        original_chars = len(body)
-
-        # 单文件截断
-        if len(body) > max_chars_per_skill:
+        key = str(path.resolve())
+        if key in seen_paths:
+            continue
+        seen_paths.add(key)
+        if max_chars_per_skill is not None and len(body) > max_chars_per_skill:
             body = body[:max_chars_per_skill] + f"\n…（已截断，原文 {len(body)} chars）"
+        selected.append((target, path, body))
 
-        # 总预算检查
-        remaining = total_budget - total
-        if len(body) > remaining:
-            body = body[:remaining] + f"\n…（总预算已满，截断）"
-            parts.append(f"=== Skill: [[{target}]] ===\n{body}")
-            if receipt is not None:
-                receipt.append(_receipt_item(
-                    path, body, source="task_wikilink", tier="full", truncated=True,
-                ))
-            total += len(body)
-            break
-
+    fitted = fit_skill_payloads(
+        [b for _, _, b in selected], total_budget=total_budget, label="task_skill",
+    )
+    parts: list[str] = []
+    for (target, path, original), body in zip(selected, fitted):
+        if body is None:
+            continue
         parts.append(f"=== Skill: [[{target}]] ===\n{body}")
         if receipt is not None:
             receipt.append(_receipt_item(
                 path, body, source="task_wikilink", tier="full",
-                truncated=original_chars > max_chars_per_skill,
+                truncated=body != original,
             ))
-        total += len(body)
 
     if not parts:
         return ""

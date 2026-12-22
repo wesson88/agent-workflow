@@ -32,6 +32,8 @@ system 侧机制**不在**本模块：capability_refs 摘要（build_system_prom
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 import hashlib
 import os
 import sys
@@ -950,6 +952,289 @@ def load_genre_primitive_block(
     return block, hint
 
 
+# SE 角色技能文件命名：A<N>- / TL<N>- / B<N>- / F<N>- / M<N>-（产品经理）。
+# 2026-12-22：跨角色显式点名（如后端任务卡里的 [[TL01-…]] / [[A02-…]]）不应被
+# 角色前缀过滤静默丢弃；但 load_skill_block 的 wikilink 通道原本「不过滤」，会把
+# [[PRD]] / [[系统设计]] 等非技能笔记也当技能展开。统一判定：target 的 stem 符合
+# SE 技能命名，且解析结果落在 20-知识/角色技能/ 下。
+_SE_SKILL_STEM_RE = re.compile(r"^(?:TL|A|B|F|M)\d+-")
+
+
+def is_se_skill_wikilink(wl, vault_root=None) -> bool:
+    """wikilink 是否指向一篇 SE 角色技能（按 stem 命名 + 所在目录判定）。"""
+    from engine.wikilink import resolve_target
+    from engine.config import VAULT_ROOT as _CFG_VAULT_ROOT
+
+    target = (getattr(wl, "target", "") or "").strip()
+    stem = target.replace("\\", "/").rsplit("/", 1)[-1]
+    if stem.endswith(".md"):
+        stem = stem[:-3]
+    if not _SE_SKILL_STEM_RE.match(stem):
+        return False
+    root = Path(vault_root) if vault_root is not None else _CFG_VAULT_ROOT
+    try:
+        path = resolve_target(target, root)
+    except Exception:
+        return False
+    # stem 索引按 wikilink 模块级 VAULT_ROOT 建立；调用方传入另一个 vault（测试
+    # tmp vault）时，索引可能解析到模块 vault 的同名文件。此时改在传入 vault 内按
+    # stem 查找，保证判定与调用方的 vault 一致。
+    if path is not None and "/" not in target.replace("\\", "/"):
+        try:
+            Path(path).resolve().relative_to(root.resolve())
+        except ValueError:
+            hits = [
+                q for q in (root / "20-知识" / "角色技能").rglob(f"{stem}.md")
+            ] if (root / "20-知识" / "角色技能").is_dir() else []
+            path = hits[0] if len(hits) == 1 else None
+    if path is None:
+        return False
+    try:
+        rel = Path(path).resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        return False
+    return rel.parts[:2] == ("20-知识", "角色技能")
+
+
+# ── SE 技能注入预算：先算总量 → 动态注水 → 标题/段落边界截断（2026-12-22）──
+#
+# 旧策略：单篇固定 3000 字符硬掐尾 + 每条通道 12000 总预算。结果是单篇长技能
+# （如 A19 ~8K）在预算大量闲置时也被砍掉后半段的决策门 / 自查表。
+# 新策略（用户 2026-12-22 拍板）：
+#   1. 总预算 12,000 → 16,000（实战测试后再决定是否调整）。
+#   2. 先统计本次选中的全部技能及其实际长度：总量 ≤ 预算 → 一篇不截。
+#   3. 总量 > 预算 → 注水分配：短篇拿满实际长度，余量在长篇之间均分。
+#   4. 技能过多（篇数 × 单篇保底 1500 > 预算）→ 按优先级顺序只保留前
+#      max(1, 预算 // 1500) 篇，其余不注入并告警，避免每篇被压成碎片。
+#   5. 需要截断时在 Markdown 标题（## / ###）或段落边界（空行）处截断，
+#      边界太靠前（保留不足上限 60%）时退回最近换行，最后才硬切；
+#      不在代码围栏内部切；末尾追加截断提示。提示语计入该篇分配额度。
+# music 域（load_genre_skill_block / primitive 通道）与 rule_refs 展开不走本策略。
+TOTAL_SKILL_BUDGET = 16_000
+SKILL_MIN_PER_SKILL = 1_500
+SKILL_TRUNCATION_NOTICE = "\n\n> [已截断：受本次技能总预算限制，后续内容省略]"
+# 发现阶段交给 expand_wikilinks 的上限：只用来找出被点名的技能，不做预算裁剪；
+# 预算统一在拿到全部技能正文后由 fit_skill_payloads 分配。
+SKILL_DISCOVERY_CHARS = 10**9
+
+
+def allocate_skill_budgets(
+    lengths: list[int],
+    total_budget: int = TOTAL_SKILL_BUDGET,
+    min_per_skill: int = SKILL_MIN_PER_SKILL,
+) -> list[int]:
+    """按优先级顺序给出每篇技能的字符额度；返回 0 表示被保底闸门丢弃。
+
+    lengths 按优先级排列（显式点名顺序 / always 顺序）。
+    """
+    n = len(lengths)
+    if n == 0:
+        return []
+    total_budget = max(0, int(total_budget))
+    keep = n
+    if min_per_skill > 0 and n * min_per_skill > total_budget:
+        keep = max(1, total_budget // min_per_skill)
+        keep = min(keep, n)
+    alloc = [0] * n
+    idx = list(range(keep))
+    if sum(lengths[i] for i in idx) <= total_budget:
+        for i in idx:
+            alloc[i] = lengths[i]
+        return alloc
+    remaining = total_budget
+    unassigned = list(idx)
+    while unassigned:
+        fair = remaining // len(unassigned)
+        locked = [i for i in unassigned if lengths[i] <= fair]
+        if not locked:
+            for i in unassigned:
+                alloc[i] = fair
+            rem = remaining - fair * len(unassigned)
+            for i in unassigned:  # 余数补给靠前的长篇
+                if rem <= 0:
+                    break
+                if alloc[i] < lengths[i]:
+                    alloc[i] += 1
+                    rem -= 1
+            break
+        for i in locked:
+            alloc[i] = lengths[i]
+            remaining -= lengths[i]
+            unassigned.remove(i)
+    return alloc
+
+
+def _fence_flags(lines: list[str]) -> list[bool]:
+    """每行是否位于代码围栏内（围栏标记行本身也视为围栏内，不作为切点后的开头亦可）。"""
+    flags: list[bool] = []
+    in_fence = False
+    marker = ""
+    for ln in lines:
+        s = ln.lstrip()
+        if s.startswith("```") or s.startswith("~~~"):
+            m = s[:3]
+            if not in_fence:
+                in_fence, marker = True, m
+                flags.append(True)
+                continue
+            if m == marker:
+                flags.append(True)
+                in_fence, marker = False, ""
+                continue
+        flags.append(in_fence)
+    return flags
+
+
+def truncate_markdown_boundary(
+    text: str, limit: int, notice: str = SKILL_TRUNCATION_NOTICE,
+) -> str:
+    """把 text 截到 ≤ limit 字符（含提示语），优先切在标题 / 段落边界。"""
+    if len(text) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+    room = limit - len(notice)
+    if room <= 0:
+        return text[:limit]
+    window = text[:room]
+    # 行首偏移表，标记非围栏内的行
+    lines = text.splitlines(keepends=True)
+    flags = _fence_flags(lines)
+    offsets: list[int] = []
+    pos = 0
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln)
+    heading_or_para: list[int] = []
+    newline_cuts: list[int] = []
+    for k, ln in enumerate(lines):
+        start = offsets[k]
+        if start == 0 or start > room:
+            continue
+        if flags[k]:
+            continue
+        # 切点取该行行首前的换行处（start-1 是上一行末尾的 \n）
+        cut = start - 1 if text[start - 1] == "\n" else start
+        if cut <= 0 or cut > room:
+            continue
+        newline_cuts.append(cut)
+        stripped = ln.lstrip()
+        prev_blank = k > 0 and not lines[k - 1].strip()
+        if stripped.startswith("## ") or stripped.startswith("### ") or prev_blank:
+            heading_or_para.append(cut)
+    cut = None
+    if heading_or_para:
+        best = max(heading_or_para)
+        if best >= 0.6 * limit:
+            cut = best
+    if cut is None and newline_cuts:
+        cut = max(newline_cuts)
+    if cut is None:
+        cut = room
+    body = text[:cut].rstrip()
+    # 切点若正好落在某节标题之后，会留下没有正文的空标题；连同空标题一起去掉。
+    lines = body.split("\n")
+    while lines and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
+        if lines[-1].lstrip().startswith("#") or not lines[-1].strip():
+            lines.pop()
+        else:
+            break
+    body = "\n".join(lines).rstrip()
+    return body + notice
+
+
+def fit_skill_payloads(
+    texts: list[str],
+    *,
+    total_budget: int = TOTAL_SKILL_BUDGET,
+    min_per_skill: int = SKILL_MIN_PER_SKILL,
+    label: str = "skill_budget",
+) -> list[str | None]:
+    """对一组按优先级排列的技能正文做预算分配与边界截断。
+
+    返回与 texts 等长的列表；None 表示该篇因保底闸门未注入。
+    """
+    alloc = allocate_skill_budgets([len(t) for t in texts], total_budget, min_per_skill)
+    out: list[str | None] = []
+    dropped: list[int] = []
+    for i, (t, a) in enumerate(zip(texts, alloc)):
+        if a <= 0 and len(t) > 0:
+            out.append(None)
+            dropped.append(i)
+        elif len(t) <= a:
+            out.append(t)
+        else:
+            out.append(truncate_markdown_boundary(t, a))
+    if dropped:
+        print(
+            f"[{label}] ⚠️ 技能数 {len(texts)} × 单篇保底 {min_per_skill} 超过总预算 "
+            f"{total_budget}，按优先级只保留前 {len(texts) - len(dropped)} 篇，"
+            f"未注入第 {[i + 1 for i in dropped]} 篇（按顺序）。",
+            file=sys.stderr,
+        )
+    return out
+
+
+def render_triggered_block_waterfill(
+    hits,
+    *,
+    total_budget: int = TOTAL_SKILL_BUDGET,
+    receipt: list[dict] | None = None,
+    label: str = "skill_budget",
+) -> tuple[str, list[str]]:
+    """SE 侧 always / step / keyword 通道的渲染：完整载荷 + 16,000 动态注水。
+
+    2026-12-22：原先走 render_triggered_block 的「指针 + 升级」两遍填充，总量超预算时
+    同优先级的 step 技能会被降成指针（仅 ## 核心约束），与「先算总量、短篇保满、
+    长篇均摊、按标题/段落边界截断」的注水策略不一致。这里每篇先取完整载荷，再由
+    fit_skill_payloads 统一分配。信封格式与 render_triggered_block 保持一致。
+    music 域仍用 render_triggered_block，不受影响。
+    """
+    from engine.obsidian_io import split_frontmatter
+    from engine.skill_trigger import extract_full_payload
+
+    items = []
+    for m in hits:
+        path = m.path if hasattr(m, "path") else m[0]
+        reason = getattr(m, "reason", None) or (m[1] if isinstance(m, tuple) and len(m) > 1 else "")
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        _, body = split_frontmatter(raw)
+        items.append((path, str(reason or ""), extract_full_payload(body).strip()))
+    if not items:
+        return "", []
+    fitted = fit_skill_payloads(
+        [c for _, _, c in items], total_budget=total_budget, label=label,
+    )
+    parts: list[str] = []
+    loaded: list[str] = []
+    used = 0
+    for (path, reason, core), new in zip(items, fitted):
+        if new is None:
+            continue
+        head = f"=== Skill (auto-trigger:{reason} · full): [[{path.stem}]] ==="
+        parts.append(head + chr(10) + new if new else head)
+        loaded.append(path.stem)
+        used += len(new)
+        if receipt is not None:
+            receipt.append(_receipt_item(
+                path, new, source=(reason.split(":", 1)[0] or "keyword"),
+                tier="full", truncated=new != core,
+            ))
+    if not parts:
+        return "", []
+    block = (
+        "\n\n## 自动触发技能（按 frontmatter.trigger 命中，按相关度排序）\n\n"
+        f"<!-- {len(loaded)} 张命中：{len(loaded)} 张完整载荷 / "
+        f"0 张仅核心约束；用 {used}/{total_budget} chars -->\n\n"
+        + "\n\n".join(parts)
+        + "\n"
+    )
+    return block, loaded
+
+
 def load_skill_block(
     role_name: str,
     task_text: str,
@@ -991,33 +1276,51 @@ def load_skill_block(
             # 正确写法是恒真回调。
             result = expand_wikilinks(
                 haystack,
-                filter=lambda wl: True,
-                max_chars_per_link=3000,
-                total_char_budget=12_000,
+                # 2026-12-22：SE 域只展开指向 20-知识/角色技能/ 的技能 wikilink；
+                # 任务卡 / PRD 里的 [[PRD]]、[[系统设计]] 等项目文档链接不再被
+                # 当作技能注入（原先 filter 恒真会把它们展开进 skill 块）。
+                filter=(
+                    (lambda wl: is_se_skill_wikilink(wl, VAULT_ROOT))
+                    if domain == "se" else (lambda wl: True)
+                ),
+                # 2026-12-22：发现阶段不按 3000/12000 裁剪，预算在收齐全部技能正文后
+                # 统一按 16,000 动态注水分配（见 fit_skill_payloads）。
+                max_chars_per_link=SKILL_DISCOVERY_CHARS,
+                total_char_budget=SKILL_DISCOVERY_CHARS,
                 max_depth=0,
                 on_unresolved="warn",
             )
+            wikilink_items: list[tuple] = []
+            seen_paths: set[str] = set()
             for e in result.expansions:
                 if e.reason != "ok" or not e.content or not e.path:
                     continue
+                key = str(e.path.resolve())
+                if key in seen_paths:
+                    continue
+                seen_paths.add(key)
                 raw = e.path.read_text(encoding="utf-8")
                 _, body = split_frontmatter(raw)
                 # 2026-08-17：wikilink 是**最强相关度信号** —— 任务文本直接点名了
                 # 这张 skill，比 keyword 命中确定得多。故给完整载荷（核心约束 +
                 # 详细规则 + 反例），不再只给 111 字的 `## 核心约束` 论点句。
-                # 上限仍 3000，与改造前一致（body 来自全文读盘，不是 e.content）。
+                # 2026-12-22：不再单篇固定截 3000；先收集，循环结束后统一分配预算。
                 core = extract_full_payload(body).strip()
-                was_truncated = len(core) > 3000
-                if len(core) > 3000:
-                    core = core[:3000] + (
-                        f"\n\n…（截断：原文 {len(core)} 字符，本次取前 3000）"
-                    )
+                wikilink_items.append((e.wikilink.target, e.path, core))
+            fitted = fit_skill_payloads(
+                [c for _, _, c in wikilink_items], label=f"load_skill_block:{role_name}",
+            )
+            for (target, path, core), new_core in zip(wikilink_items, fitted):
+                if new_core is None:
+                    continue
+                was_truncated = len(new_core) != len(core) or new_core != core
+                core = new_core
                 wikilink_parts.append(
-                    f"=== Skill (wikilink:[[{e.wikilink.target}]] · full) ===\n{core}"
+                    f"=== Skill (wikilink:[[{target}]] · full) ===\n{core}"
                 )
-                wikilink_loaded.append(e.path.stem)
+                wikilink_loaded.append(path.stem)
                 if receipt is not None:
-                    receipt.append(_receipt_item(e.path, core, source="wikilink", tier="full", truncated=was_truncated))
+                    receipt.append(_receipt_item(path, core, source="wikilink", tier="full", truncated=was_truncated))
             wikilink_unresolved = list(result.unresolved)
         except Exception as exc:
             msg = f"wikilink 展开失败（{type(exc).__name__}: {exc}），仅走 keyword 路径"
@@ -1031,7 +1334,18 @@ def load_skill_block(
     )
     _loaded = set(wikilink_loaded)
     dedup_hits = [m for m in _scored if m.path.stem not in _loaded]
-    keyword_block, keyword_loaded = render_triggered_block(dedup_hits, receipt=receipt)
+    # 2026-12-22：SE 侧 keyword / always / step 通道取消单篇 3000 硬截，
+    # 总预算与 wikilink 通道共用 16,000：本通道可用 = 16,000 − wikilink 正文已用。
+    _wl_used = sum(len(part.split("\n", 1)[1]) if "\n" in part else 0 for part in wikilink_parts)
+    _kw_budget = max(0, TOTAL_SKILL_BUDGET - _wl_used)
+    if _kw_budget <= 0:
+        keyword_block, keyword_loaded = "", []
+    else:
+        keyword_block, keyword_loaded = render_triggered_block_waterfill(
+            dedup_hits, receipt=receipt,
+            total_budget=_kw_budget,
+            label=f"load_skill_block:{role_name}:trigger",
+        )
     keyword_body = ""
     if keyword_block:
         idx = keyword_block.find("=== Skill")

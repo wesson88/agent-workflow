@@ -100,7 +100,8 @@ def test_full_path_wikilink(tmp_vault: Path):
 
 
 def test_other_role_skills_filter_skipped(tmp_vault: Path):
-    """A?-/F?-/TL?- 不应被 backend 展开。"""
+    """2026-12-22 起：任务卡显式点名的跨角色 SE 技能（A?-/F?-/TL?-）也展开；
+    非技能笔记链接仍不展开。"""
     _write(tmp_vault / "20-知识/角色技能/se/架构师/A2-失败模式.md", "A2 内容")
     _write(tmp_vault / "20-知识/角色技能/se/前端工程师/F1-fetch响应检查.md", "F1 内容")
     _write(tmp_vault / "20-知识/角色技能/se/技术主管/TL1-任务完整性.md", "TL1 内容")
@@ -109,12 +110,10 @@ def test_other_role_skills_filter_skipped(tmp_vault: Path):
     block, loaded, _ = dev_backend_main._load_task_skills(
         "用 [[B5-空集守卫]] 和 [[A2-失败模式]] 和 [[F1-fetch响应检查]] 和 [[TL1-任务完整性]]"
     )
-    # 只有 B5 命中
-    assert loaded == ["B5-空集守卫"]
-    assert "B5 内容" in block
-    assert "A2 内容" not in block
-    assert "F1 内容" not in block
-    assert "TL1 内容" not in block
+    # 显式点名的 B5 / A2 / F1 / TL1 都命中
+    assert loaded == ["B5-空集守卫", "A2-失败模式", "F1-fetch响应检查", "TL1-任务完整性"]
+    for body in ("B5 内容", "A2 内容", "F1 内容", "TL1 内容"):
+        assert body in block
 
 
 def test_unresolved_backend_skill_warns_not_raises(tmp_vault: Path, capsys):

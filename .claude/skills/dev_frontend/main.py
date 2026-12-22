@@ -39,6 +39,8 @@ from engine import (
     load_role,
 )
 
+from engine.ability_loader import fit_skill_payloads, SKILL_DISCOVERY_CHARS
+
 ROLE = "前端工程师"
 
 
@@ -59,8 +61,9 @@ def _load_task_skills(task_text: str) -> tuple[str, list[str], list[str]]:
         result = expand_wikilinks(
             task_text, VAULT_ROOT,
             filter=lambda wl: bool(_FRONTEND_SKILL_RE.search(wl.target)),
-            max_chars_per_link=3000,
-            total_char_budget=12_000,
+            # 2026-12-22：发现阶段不裁剪，预算收齐后统一按 16,000 动态注水分配。
+            max_chars_per_link=SKILL_DISCOVERY_CHARS,
+            total_char_budget=SKILL_DISCOVERY_CHARS,
             max_depth=0,
             on_unresolved="warn",
         )
@@ -74,13 +77,18 @@ def _load_task_skills(task_text: str) -> tuple[str, list[str], list[str]]:
 
     loaded: list[str] = []
     parts: list[str] = []
-    for e in result.expansions:
-        if e.reason == "ok" and e.content:
-            loaded.append(e.wikilink.target)
-            parts.append(
-                f"=== Skill 引用: [[{e.wikilink.target}]] "
-                f"({e.path.name if e.path else '?'}) ===\n{e.content}"
-            )
+    ok_expansions = [e for e in result.expansions if e.reason == "ok" and e.content]
+    fitted = fit_skill_payloads(
+        [e.content for e in ok_expansions], label=f"{ROLE}:task_skills",
+    )
+    for e, content in zip(ok_expansions, fitted):
+        if content is None:
+            continue
+        loaded.append(e.wikilink.target)
+        parts.append(
+            f"=== Skill 引用: [[{e.wikilink.target}]] "
+            f"({e.path.name if e.path else '?'}) ===\n{content}"
+        )
 
     skill_block = ""
     if parts:

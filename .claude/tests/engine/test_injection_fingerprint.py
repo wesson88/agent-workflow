@@ -67,6 +67,9 @@ _REGISTRY: tuple[tuple[str, str, str, str, str], ...] = (
     # 若它回来了，`test_scan_matches_registry` 会以「扫到未注册的产出点」报红。
     ("engine/skill_trigger.py", "=== Skill (auto-trigger:{} · {}): [[{}]] ===", "emit", "skill_trigger",
      "=== Skill (auto-trigger:keyword · full): [[M1-频谱能量分配]] ==="),
+    # 2026-12-22：SE 侧 always / step / keyword 通道改用注水渲染，信封形状与 skill_trigger 相同
+    ("engine/ability_loader.py", "=== Skill (auto-trigger:{} · full): [[{}]] ===", "emit", "skill_trigger",
+     "=== Skill (auto-trigger:step · full): [[A01-代码量预算分账]] ==="),
     ("skills/prompt_builder.py", "=== Skill: [[{}]] ===", "emit", "skill_task",
      "=== Skill: [[F-模块拆分]] ==="),
     ("skills/dev_backend/main.py", "=== Skill 引用: [[{}]]", "emit", "skill_cite",
