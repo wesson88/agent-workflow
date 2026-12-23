@@ -183,3 +183,34 @@ def test_task_skill_block_budget_override(vault: Path):
     block = build_task_skill_block(["B96-长"], "后端", vault_root=vault, total_budget=3000)
     assert NOTICE in block
     assert len(block) < 3400
+
+
+def test_load_skill_block_unified_pool_preserves_always_and_step_skills(vault: Path, monkeypatch):
+    # 3 篇显式长 wikilink 合计 24,000 > 16,000；统一注水池下 always 与 step 技能不得被挤掉
+    _skill(vault, "架构师", "A16-长技能一", 8000)
+    _skill(vault, "架构师", "A17-长技能二", 8000)
+    _skill(vault, "架构师", "A18-长技能三", 8000)
+    always_body = _doc(1200, "ALWAYS_REDLINE")
+    _write(
+        vault / SE / "架构师" / "A01-常驻红线.md",
+        "---\ntype: skill\ntrigger:\n  always: true\n  keywords: []\n---\n" + always_body,
+    )
+    step_body = _doc(1500, "STEP_SKILL_BODY")
+    _write(
+        vault / SE / "架构师" / "A02-步骤技能.md",
+        "---\ntype: skill\ntrigger:\n  always: false\n  keywords: []\n---\n" + step_body,
+    )
+    import json
+    monkeypatch.setenv("AGENT_STEP_SKILLS", json.dumps(["A02-步骤技能"], ensure_ascii=False))
+    receipt: list[dict] = []
+    block, _ = load_skill_block(
+        "架构师",
+        "请参考 [[A16-长技能一]] [[A17-长技能二]] [[A18-长技能三]]",
+        domain="se",
+        receipt=receipt,
+    )
+    # 短的 always 与 step 技能均完整保留，不被长 wikilink 挤出
+    assert always_body.strip()[-30:] in block
+    assert step_body.strip()[-30:] in block
+    stems = {item["stem"] for item in receipt}
+    assert {"A01-常驻红线", "A02-步骤技能", "A16-长技能一", "A17-长技能二", "A18-长技能三"}.issubset(stems)

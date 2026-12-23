@@ -1282,11 +1282,14 @@ def load_skill_block(
     code_root=None,
     receipt: list[dict] | None = None,
 ) -> tuple[str, str]:
-    """通用双路径 skill 加载（D1 推广用，覆盖 SE 域 5 角色）。
+    """通用双路径 skill 加载（覆盖 SE / video 等非 music 域角色）。
 
     与 `load_genre_skill_block`（music 专用）的区别：
-    - wikilink **不过滤**（无 music 命名前缀限制）—— 信任上游显式 `[[skill]]` 引用
-    - wikilink **不强制 role_dir 范围** —— 允许跨目录加载（如架构师写 [[B7-...]] 给后端用）
+    - `se` / `video` 域按角色技能目录与命名过滤 wikilink（`is_se_skill_wikilink` / `is_video_skill_wikilink`），
+      避免把普通项目文档（如 `[[PRD]]`、`[[系统设计]]`）误展开进 skill 块；其余未单独设限域放行
+    - wikilink **不强制 role_dir 范围** —— 允许同域跨角色点名加载（如架构师写 `[[B7-...]]` 给后端用）
+    - wikilink 通道与 trigger（`always` / `step` / `keyword`）通道合并进入同一个 `TOTAL_SKILL_BUDGET`（16,000）
+      动态注水池，按 `always/step > wikilink > keyword` 优先级统一分配，防止长 wikilink 挤掉常驻或步骤技能
     - 可选 `code_root` 参数：dev_backend / dev_frontend 等需扫项目代码做 file_patterns 时传入
     """
     from engine import (
@@ -1303,6 +1306,7 @@ def load_skill_block(
         _record_skill_block_receipt(role_name, "", receipt)
         return "", f"skill 目录不存在：{role_dir}"
 
+    wikilink_items: list[tuple[str, Path, str]] = []
     wikilink_parts: list[str] = []
     wikilink_loaded: list[str] = []
     wikilink_unresolved: list[str] = []
@@ -1310,13 +1314,12 @@ def load_skill_block(
     if haystack.strip():
         try:
             # 2026-07-18 huashu-demo 回归跑暴露：filter 是必填回调，传 None 会
-            # TypeError → 整条 wikilink 显式路径自上线起从未生效。"不过滤"的
-            # 正确写法是恒真回调。
+            # TypeError → 整条 wikilink 显式路径自上线起从未生效。
             result = expand_wikilinks(
                 haystack,
-                # 2026-12-22：SE 域只展开指向 20-知识/角色技能/ 的技能 wikilink；
+                # 2026-12-22：SE / video 域只展开指向 20-知识/角色技能/ 的技能 wikilink；
                 # 任务卡 / PRD 里的 [[PRD]]、[[系统设计]] 等项目文档链接不再被
-                # 当作技能注入（原先 filter 恒真会把它们展开进 skill 块）。
+                # 当作技能注入。
                 filter=(
                     (lambda wl: is_se_skill_wikilink(wl, VAULT_ROOT))
                     if domain == "se"
@@ -1331,7 +1334,6 @@ def load_skill_block(
                 max_depth=0,
                 on_unresolved="warn",
             )
-            wikilink_items: list[tuple] = []
             seen_paths: set[str] = set()
             for e in result.expansions:
                 if e.reason != "ok" or not e.content or not e.path:
@@ -1342,55 +1344,94 @@ def load_skill_block(
                 seen_paths.add(key)
                 raw = e.path.read_text(encoding="utf-8")
                 _, body = split_frontmatter(raw)
-                # 2026-08-17：wikilink 是**最强相关度信号** —— 任务文本直接点名了
-                # 这张 skill，比 keyword 命中确定得多。故给完整载荷（核心约束 +
-                # 详细规则 + 反例），不再只给 111 字的 `## 核心约束` 论点句。
-                # 2026-12-22：不再单篇固定截 3000；先收集，循环结束后统一分配预算。
                 core = extract_full_payload(body).strip()
                 wikilink_items.append((e.wikilink.target, e.path, core))
-            fitted = fit_skill_payloads(
-                [c for _, _, c in wikilink_items], label=f"load_skill_block:{role_name}",
-            )
-            for (target, path, core), new_core in zip(wikilink_items, fitted):
-                if new_core is None:
-                    continue
-                was_truncated = len(new_core) != len(core) or new_core != core
-                core = new_core
-                wikilink_parts.append(
-                    f"=== Skill (wikilink:[[{target}]] · full) ===\n{core}"
-                )
-                wikilink_loaded.append(path.stem)
-                if receipt is not None:
-                    receipt.append(_receipt_item(path, core, source="wikilink", tier="full", truncated=was_truncated))
             wikilink_unresolved = list(result.unresolved)
         except Exception as exc:
             msg = f"wikilink 展开失败（{type(exc).__name__}: {exc}），仅走 keyword 路径"
             print(f"[load_skill_block:{role_name}] ⚠️ {msg}。", file=sys.stderr)
             _warn_audit("skill_wikilink", role_name, msg)
 
-    # scored 版保留相关度明细，render 侧才能按相关度分级 —— 用 2-tuple 会在
-    # 这一步把排序信息丢掉（改造前即如此）。
+    # scored 版保留相关度明细，render 侧才能按相关度分级。
     _scored = discover_role_skills_scored(
         role_dir, task_text, upstream_text, code_root if code_root is not None else None,
     )
-    _loaded = set(wikilink_loaded)
-    dedup_hits = [m for m in _scored if m.path.stem not in _loaded]
-    # 2026-12-22：SE 侧 keyword / always / step 通道取消单篇 3000 硬截，
-    # 总预算与 wikilink 通道共用 16,000：本通道可用 = 16,000 − wikilink 正文已用。
-    _wl_used = sum(len(part.split("\n", 1)[1]) if "\n" in part else 0 for part in wikilink_parts)
-    _kw_budget = max(0, TOTAL_SKILL_BUDGET - _wl_used)
-    if _kw_budget <= 0:
-        keyword_block, keyword_loaded = "", []
-    else:
-        keyword_block, keyword_loaded = render_triggered_block_waterfill(
-            dedup_hits, receipt=receipt,
-            total_budget=_kw_budget,
-            label=f"load_skill_block:{role_name}:trigger",
+    _wl_stems = {p.stem for _, p, _ in wikilink_items}
+    dedup_hits = [m for m in _scored if m.path.stem not in _wl_stems]
+
+    trigger_items: list[tuple[Path, str, str]] = []
+    for m in dedup_hits:
+        path = m.path if hasattr(m, "path") else m[0]
+        reason = getattr(m, "reason", None) or (m[1] if isinstance(m, tuple) and len(m) > 1 else "")
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        _, body = split_frontmatter(raw)
+        trigger_items.append((path, str(reason or ""), extract_full_payload(body).strip()))
+
+    # 2026-12-23：两条通道合并进同一个 16,000 动态注水池，按优先级排座：
+    #   1. always / step 必选技能（不可被长 wikilink 挤掉）
+    #   2. 显式 wikilink 点名技能
+    #   3. 其余 keyword / file_patterns 触发技能
+    def _is_pinned_trigger(reason_str: str) -> bool:
+        r = reason_str.strip().lower()
+        return r.startswith("always") or r.startswith("step")
+
+    pinned_triggers = [(i, item) for i, item in enumerate(trigger_items) if _is_pinned_trigger(item[1])]
+    other_triggers = [(i, item) for i, item in enumerate(trigger_items) if not _is_pinned_trigger(item[1])]
+
+    # 统一池条目：(kind, orig_idx, text)
+    pool: list[tuple[str, int, str]] = []
+    for i, (_, _, core) in pinned_triggers:
+        pool.append(("trigger", i, core))
+    for i, (_, _, core) in enumerate(wikilink_items):
+        pool.append(("wikilink", i, core))
+    for i, (_, _, core) in other_triggers:
+        pool.append(("trigger", i, core))
+
+    fitted_pool = fit_skill_payloads(
+        [text for _, _, text in pool],
+        total_budget=TOTAL_SKILL_BUDGET,
+        label=f"load_skill_block:{role_name}",
+    )
+    wl_fitted: dict[int, str | None] = {}
+    tr_fitted: dict[int, str | None] = {}
+    for (kind, idx, _), new_core in zip(pool, fitted_pool):
+        if kind == "wikilink":
+            wl_fitted[idx] = new_core
+        else:
+            tr_fitted[idx] = new_core
+
+    for i, (target, path, core) in enumerate(wikilink_items):
+        new_core = wl_fitted.get(i)
+        if new_core is None:
+            continue
+        was_truncated = len(new_core) != len(core) or new_core != core
+        wikilink_parts.append(
+            f"=== Skill (wikilink:[[{target}]] · full) ===\n{new_core}"
         )
-    keyword_body = ""
-    if keyword_block:
-        idx = keyword_block.find("=== Skill")
-        keyword_body = keyword_block[idx:].rstrip() if idx >= 0 else keyword_block.strip()
+        wikilink_loaded.append(path.stem)
+        if receipt is not None:
+            receipt.append(_receipt_item(path, new_core, source="wikilink", tier="full", truncated=was_truncated))
+
+    keyword_parts: list[str] = []
+    keyword_loaded: list[str] = []
+    for i, (path, reason, core) in enumerate(trigger_items):
+        new_core = tr_fitted.get(i)
+        if new_core is None:
+            continue
+        was_truncated = len(new_core) != len(core) or new_core != core
+        reason_tag = f" ({reason})" if reason else ""
+        keyword_parts.append(
+            f"=== Skill {path.stem}{reason_tag} · full ===\n{new_core}"
+        )
+        keyword_loaded.append(path.stem)
+        if receipt is not None:
+            receipt.append(_receipt_item(
+                path, new_core, source=reason or "trigger", tier="full", truncated=was_truncated,
+            ))
+    keyword_body = "\n\n".join(keyword_parts)
 
     if not wikilink_parts and not keyword_body:
         hint = "双路径均空"

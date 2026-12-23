@@ -35,70 +35,14 @@ from engine import (
     set_role_status, role_is_blocked,
     project_dir, rules_dir, resolve_path, PROJECT_ROOT,
     VAULT_ROOT,
-    expand_wikilinks, invalidate_wikilink_cache,
+    invalidate_wikilink_cache,
     load_role,
 )
-
-from engine.ability_loader import fit_skill_payloads, SKILL_DISCOVERY_CHARS
 
 ROLE = "前端工程师"
 
 
 _NO_FRONTEND_SIGNALS = ("无前端任务", "无前端 mvp", "不包含前端", "no frontend", "mvp 阶段无前端")
-
-# 前端 skill wikilink 识别：匹配 stem `F<N>-描述` 或完整路径末尾 `.../F<N>-...`
-import re as _re
-_FRONTEND_SKILL_RE = _re.compile(r"(?:^|/)F\d+-")
-
-
-def _load_task_skills(task_text: str) -> tuple[str, list[str], list[str]]:
-    """从 task 正文解析 frontend skill wikilink，按需展开为可注入 prompt 的文本块。
-
-    返回 (skill_block, loaded_targets, unresolved_targets)
-    设计与 dev_backend._load_task_skills 对称，前缀改为 F<N>-。
-    """
-    try:
-        result = expand_wikilinks(
-            task_text, VAULT_ROOT,
-            filter=lambda wl: bool(_FRONTEND_SKILL_RE.search(wl.target)),
-            # 2026-12-22：发现阶段不裁剪，预算收齐后统一按 16,000 动态注水分配。
-            max_chars_per_link=SKILL_DISCOVERY_CHARS,
-            total_char_budget=SKILL_DISCOVERY_CHARS,
-            max_depth=0,
-            on_unresolved="warn",
-        )
-    except Exception as e:
-        print(
-            f"[{ROLE}] ⚠️ wikilink 展开失败（{type(e).__name__}: {e}），"
-            f"本 task 不注入 skill。",
-            file=sys.stderr,
-        )
-        return "", [], []
-
-    loaded: list[str] = []
-    parts: list[str] = []
-    ok_expansions = [e for e in result.expansions if e.reason == "ok" and e.content]
-    fitted = fit_skill_payloads(
-        [e.content for e in ok_expansions], label=f"{ROLE}:task_skills",
-    )
-    for e, content in zip(ok_expansions, fitted):
-        if content is None:
-            continue
-        loaded.append(e.wikilink.target)
-        parts.append(
-            f"=== Skill 引用: [[{e.wikilink.target}]] "
-            f"({e.path.name if e.path else '?'}) ===\n{content}"
-        )
-
-    skill_block = ""
-    if parts:
-        skill_block = (
-            "\n\n## 相关技能（按 task 正文 wikilink 加载）\n\n"
-            + "\n\n".join(parts)
-            + "\n"
-        )
-
-    return skill_block, loaded, result.unresolved
 
 
 def _task_marker(project: str, task_label: str) -> Path:
