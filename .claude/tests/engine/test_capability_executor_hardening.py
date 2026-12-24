@@ -87,6 +87,15 @@ def test_output_path_bound_to_path_pattern_blocks_evil_out_and_resolves_default(
         _validate_output_paths(manifest, {"output_path": "/tmp/evil.json"}, "demo")
     with pytest.raises(SandboxViolationError):
         _validate_output_paths(manifest, {"output_path": "../../evil.json"}, "demo")
+    # 空串、纯空白、目录本身及尾斜杠均不得绕过沙箱校验
+    for bad in ("", "   ", "10-项目/demo/交付物", "10-项目/demo/交付物/"):
+        with pytest.raises(SandboxViolationError):
+            _validate_output_paths(manifest, {"output_path": bad}, "demo")
+    # 已存在的子目录也不能当作 type=file 输出
+    sub_dir = tmp_path / "10-项目" / "demo" / "交付物" / "nested_dir"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(SandboxViolationError):
+        _validate_output_paths(manifest, {"output_path": "10-项目/demo/交付物/nested_dir"}, "demo")
 
     # 默认值含 {project} 时应正确展开并通过校验 + 解析产物路径
     default_inputs = {"output_path": "10-项目/{project}/交付物/out.json"}
@@ -174,3 +183,14 @@ def test_render_output_path_expands_capability_name(
     assert rendered == "10-项目/demo/交付物/crawl.json"
     assert "{name}" not in rendered
     _validate_output_paths(manifest, {}, "demo")
+
+
+def test_resolve_working_dir_prefers_agent_tools_root_over_project_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    manifest = _base_manifest(id="web-scraper/crawl")
+    monkeypatch.setenv("AGENT_TOOLS_ROOT", str(tmp_path / "my_tools"))
+    assert _common.resolve_working_dir(manifest) == (tmp_path / "my_tools" / "web-scraper")
+
+    monkeypatch.delenv("AGENT_TOOLS_ROOT", raising=False)
+    assert _common.resolve_working_dir(manifest) == (_common.PROJECT_ROOT / "tools" / "web-scraper")

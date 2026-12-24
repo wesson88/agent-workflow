@@ -67,7 +67,8 @@ def resolve_working_dir(manifest: dict) -> Path:
 
     优先级：
     1. manifest.runtime.working_dir（展开环境变量；绝对路径直接用，相对路径相对 PROJECT_ROOT）
-    2. PROJECT_ROOT / tools / <root>（fallback）
+    2. 环境变量 AGENT_TOOLS_ROOT / <root>（跨设备统一工具根目录，推荐在 .env 配置）
+    3. PROJECT_ROOT / tools / <root>（默认回退）
     """
     runtime = manifest.get("runtime", {})
     wd = runtime.get("working_dir")
@@ -78,6 +79,9 @@ def resolve_working_dir(manifest: dict) -> Path:
             p = PROJECT_ROOT / p
         return p
     root = manifest["id"].split("/", 1)[0]
+    tools_root = os.environ.get("AGENT_TOOLS_ROOT", "").strip()
+    if tools_root:
+        return Path(os.path.expandvars(tools_root)).expanduser() / root
     return PROJECT_ROOT / "tools" / root
 
 

@@ -43,10 +43,12 @@ def _to_rel_posix(path: Path | str, root: Path) -> str | None:
 
 
 @lru_cache(maxsize=256)
-def _compile_glob_pattern(pat: str) -> re.Pattern[str]:
+def _compile_glob_pattern(pat: str, require_file_under_dir: bool = False) -> re.Pattern[str]:
     """将 vault 相对路径 glob 编译为严格分段正则（`*` 不跨 `/`，`**` 才跨段）。
 
-    - 目录后缀 `/`（如 `10-项目/*/交付物/`）匹配该目录本身及其任意子孙
+    - 目录后缀 `/`（如 `10-项目/*/交付物/`）：
+      - 默认匹配该目录本身及其任意子孙
+      - `require_file_under_dir=True` 时仅匹配目录下的文件/子路径（拦截目录本身）
     - 无 `/` 后缀（如 `10-项目/*/交付物/*`）按段精确匹配
     """
     is_dir = pat.endswith("/")
@@ -69,17 +71,19 @@ def _compile_glob_pattern(pat: str) -> re.Pattern[str]:
             out.append(re.escape(ch))
             i += 1
     if is_dir:
-        out.append("(?:/.*)?$")
+        out.append("/.+$" if require_file_under_dir else "(?:/.*)?$")
     else:
         out.append("$")
     return re.compile("".join(out))
 
 
 @lru_cache(maxsize=256)
-def _match_rel_against_patterns(rel: str, patterns_tuple: tuple[str, ...]) -> bool:
+def _match_rel_against_patterns(
+    rel: str, patterns_tuple: tuple[str, ...], require_file_under_dir: bool = False,
+) -> bool:
     """B5：可缓存的内层 glob 匹配循环（严格分段正则，避免 fnmatch `*` 跨 `/` 穿透）。"""
     for pat in patterns_tuple:
-        if _compile_glob_pattern(pat).match(rel):
+        if _compile_glob_pattern(pat, require_file_under_dir).match(rel):
             return True
     return False
 
@@ -89,23 +93,32 @@ def check_path_within(
     allowed_patterns: list[str],
     *,
     vault_root: Path | None = None,
+    require_file: bool = False,
 ) -> bool:
     """判断 path 是否落在 allowed_patterns 内（严格分段 glob 匹配）。
 
     - path：待校验的路径（绝对或相对 vault_root，统一 resolve 归一化防 `..` 穿越）
     - allowed_patterns：形如 `"10-项目/*/交付物/"` 的 glob
     - vault_root：默认取 config.VAULT_ROOT；测试可传自定义
+    - require_file：为 True 时（用于 `outputs[].type == "file"`），拒绝空串、尾斜杠、目录本身及已存在的目录
 
     匹配语义：
     - 目录后缀 `/`（如 `10-项目/*/交付物/`）视为"允许该目录及其子孙"
     - 无 `/` 后缀（如 `10-项目/*/API契约.md`）视为"精确文件匹配"
     - `*` 仅匹配单段 `[^/]*`（不跨 `/`），`**` 才跨段
     """
-    vr = (vault_root or VAULT_ROOT).resolve()
-    rel = _to_rel_posix(path, vr)
-    if rel is None:
+    raw = str(path)
+    if not raw.strip():
         return False
-    return _match_rel_against_patterns(rel, tuple(allowed_patterns))
+    if require_file and raw.endswith(("/", "\\")):
+        return False
+    vr = (vault_root or VAULT_ROOT).resolve()
+    rel = _to_rel_posix(raw, vr)
+    if rel is None or rel in ("", "."):
+        return False
+    if require_file and (vr / rel).is_dir():
+        return False
+    return _match_rel_against_patterns(rel, tuple(allowed_patterns), require_file)
 
 
 def invalidate_cache() -> None:
@@ -120,9 +133,12 @@ def assert_path_within(
     *,
     label: str = "path",
     vault_root: Path | None = None,
+    require_file: bool = False,
 ) -> None:
     """check_path_within 的 fail-closed 变体。违反 → SandboxViolationError。"""
-    if not check_path_within(path, allowed_patterns, vault_root=vault_root):
+    if not check_path_within(
+        path, allowed_patterns, vault_root=vault_root, require_file=require_file,
+    ):
         raise SandboxViolationError(
             f"{label} '{path}' 越出 sandbox.allowed_paths={allowed_patterns}"
         )

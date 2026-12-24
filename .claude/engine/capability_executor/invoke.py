@@ -123,12 +123,17 @@ def _validate_output_paths(
             project,
             capability_id=manifest.get("id"),
         )
-        if rendered:
-            assert_path_within(
-                rendered,
-                allowed,
-                label=f"outputs.{out_spec.get('name', '?')}",
+        out_label = f"outputs.{out_spec.get('name', '?')}"
+        if not rendered.strip():
+            raise SandboxViolationError(
+                f"{out_label} 渲染结果为空（path_pattern={out_spec.get('path_pattern', '')!r}），禁止跳过沙箱校验"
             )
+        assert_path_within(
+            rendered,
+            allowed,
+            label=out_label,
+            require_file=True,
+        )
 
 
 def invoke_capability(
