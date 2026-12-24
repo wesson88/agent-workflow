@@ -123,6 +123,14 @@ def validate_manifest(manifest: dict) -> None:
             f"manifest.id '{mid}' 格式非法；须匹配 `<root>/<name>` 例：`web-scraper/crawl`"
         )
 
+    # status（可选；显式标为非 active 如 archived/disabled 时 fail-closed 拦截）
+    if "status" in manifest and manifest["status"] is not None:
+        st = str(manifest["status"]).strip().lower()
+        if st != "active":
+            raise _err(
+                f"manifest '{mid}' 状态为 '{manifest['status']}'（非 active），禁止加载或执行"
+            )
+
     # version
     ver = manifest["version"]
     if not isinstance(ver, str) or not _VERSION_RE.match(ver):

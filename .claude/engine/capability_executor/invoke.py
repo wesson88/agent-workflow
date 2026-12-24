@@ -118,7 +118,10 @@ def _validate_output_paths(
         if out_spec.get("type") != "file":
             continue
         rendered = _render_output_path(
-            out_spec.get("path_pattern", ""), inputs, project
+            out_spec.get("path_pattern", ""),
+            inputs,
+            project,
+            capability_id=manifest.get("id"),
         )
         if rendered:
             assert_path_within(

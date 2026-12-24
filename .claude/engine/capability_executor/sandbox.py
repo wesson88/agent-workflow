@@ -18,46 +18,68 @@ capability_executor/sandbox.py — 路径 sandbox 校验。
 
 from __future__ import annotations
 
-import fnmatch
+import re
 from functools import lru_cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from ..config import VAULT_ROOT
 from .base import SandboxViolationError
 
 
 def _to_rel_posix(path: Path | str, root: Path) -> str | None:
-    """把 path 转成相对 root 的 POSIX 路径字符串。
+    """把 path 转成相对 root 的归一化 POSIX 路径字符串。
 
-    - 绝对路径 → root.relative_to
-    - 相对路径 → 假设已相对 vault_root
+    - 绝对与相对路径统一按 `(root_r / p).resolve()` 归一化，拦截 `..` 穿越与符号链接逃逸
     - 无法定位到 root 内 → 返回 None（调用方判定为越权）
     """
     p = Path(path)
     root_r = root.resolve()
-    if p.is_absolute():
-        try:
-            rel = p.resolve().relative_to(root_r)
-        except ValueError:
-            return None
+    candidate = p.resolve() if p.is_absolute() else (root_r / p).resolve()
+    try:
+        rel = candidate.relative_to(root_r)
+    except ValueError:
+        return None
+    return rel.as_posix()
+
+
+@lru_cache(maxsize=256)
+def _compile_glob_pattern(pat: str) -> re.Pattern[str]:
+    """将 vault 相对路径 glob 编译为严格分段正则（`*` 不跨 `/`，`**` 才跨段）。
+
+    - 目录后缀 `/`（如 `10-项目/*/交付物/`）匹配该目录本身及其任意子孙
+    - 无 `/` 后缀（如 `10-项目/*/交付物/*`）按段精确匹配
+    """
+    is_dir = pat.endswith("/")
+    clean = pat.rstrip("/")
+    out: list[str] = ["^"]
+    i = 0
+    n = len(clean)
+    while i < n:
+        ch = clean[i]
+        if ch == "*" and i + 1 < n and clean[i + 1] == "*":
+            out.append(".*")
+            i += 2
+        elif ch == "*":
+            out.append("[^/]*")
+            i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    if is_dir:
+        out.append("(?:/.*)?$")
     else:
-        rel = p
-    return str(PurePosixPath(rel))
+        out.append("$")
+    return re.compile("".join(out))
 
 
 @lru_cache(maxsize=256)
 def _match_rel_against_patterns(rel: str, patterns_tuple: tuple[str, ...]) -> bool:
-    """B5：可缓存的内层 fnmatch 循环。
-
-    key = (rel_posix_str, allowed_patterns_tuple)；
-    workflow 里 allowed_patterns 通常 3-5 个固定 pattern，rel 有大量重复
-    （每个 capability 会对多个 input/output 校验），命中率高。
-    """
+    """B5：可缓存的内层 glob 匹配循环（严格分段正则，避免 fnmatch `*` 跨 `/` 穿透）。"""
     for pat in patterns_tuple:
-        pat_clean = pat.rstrip("/")
-        if fnmatch.fnmatch(rel, pat_clean):
-            return True
-        if pat.endswith("/") and fnmatch.fnmatch(rel, pat_clean + "/*"):
+        if _compile_glob_pattern(pat).match(rel):
             return True
     return False
 
@@ -68,18 +90,16 @@ def check_path_within(
     *,
     vault_root: Path | None = None,
 ) -> bool:
-    """判断 path 是否落在 allowed_patterns 内（glob 匹配）。
+    """判断 path 是否落在 allowed_patterns 内（严格分段 glob 匹配）。
 
-    - path：待校验的路径（绝对或相对 vault_root）
-    - allowed_patterns：形如 `"10-项目/*/交付物/"` 的 glob（fnmatch 语义）
+    - path：待校验的路径（绝对或相对 vault_root，统一 resolve 归一化防 `..` 穿越）
+    - allowed_patterns：形如 `"10-项目/*/交付物/"` 的 glob
     - vault_root：默认取 config.VAULT_ROOT；测试可传自定义
 
     匹配语义：
     - 目录后缀 `/`（如 `10-项目/*/交付物/`）视为"允许该目录及其子孙"
     - 无 `/` 后缀（如 `10-项目/*/API契约.md`）视为"精确文件匹配"
-    - fnmatch 特性：`*` 不跨 `/`（跟 shell glob 一致，规范 §3.2 隐含）
-
-    B5（P10.5）：内层 fnmatch 循环走 `_match_rel_against_patterns` lru_cache。
+    - `*` 仅匹配单段 `[^/]*`（不跨 `/`），`**` 才跨段
     """
     vr = (vault_root or VAULT_ROOT).resolve()
     rel = _to_rel_posix(path, vr)
@@ -89,8 +109,9 @@ def check_path_within(
 
 
 def invalidate_cache() -> None:
-    """B5：清 fnmatch cache（测试用）。"""
+    """B5：清 glob 匹配 cache（测试用）。"""
     _match_rel_against_patterns.cache_clear()
+    _compile_glob_pattern.cache_clear()
 
 
 def assert_path_within(

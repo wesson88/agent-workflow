@@ -66,13 +66,14 @@ def resolve_working_dir(manifest: dict) -> Path:
     """算 subprocess cwd。
 
     优先级：
-    1. manifest.runtime.working_dir（如果是绝对路径直接用；相对路径相对 PROJECT_ROOT）
+    1. manifest.runtime.working_dir（展开环境变量；绝对路径直接用，相对路径相对 PROJECT_ROOT）
     2. PROJECT_ROOT / tools / <root>（fallback）
     """
     runtime = manifest.get("runtime", {})
     wd = runtime.get("working_dir")
     if wd:
-        p = Path(wd)
+        expanded = os.path.expandvars(str(wd))
+        p = Path(expanded).expanduser()
         if not p.is_absolute():
             p = PROJECT_ROOT / p
         return p
@@ -103,7 +104,9 @@ def resolve_artifact_paths(
         if out_spec.get("type") not in ("file",):
             continue
         pat = out_spec.get("path_pattern", "")
-        rendered = _render_output_path(pat, inputs, project)
+        rendered = _render_output_path(
+            pat, inputs, project, capability_id=manifest.get("id")
+        )
         p = Path(rendered)
         if not p.is_absolute():
             p = VAULT_ROOT / p
@@ -251,14 +254,21 @@ def run_capability_subprocess(
 
 
 def _render_output_path(
-    pattern: str, inputs: dict[str, Any], project: str
+    pattern: str,
+    inputs: dict[str, Any],
+    project: str,
+    capability_id: str | None = None,
 ) -> str:
-    """展开 path_pattern 里的占位符。支持 `{project}` / `{name}` / `{input.X}` / `{ts}`（本文件不做 ts）。
+    """展开 path_pattern 里的占位符。支持 `{input.X}` / `{project}` / `{name}` / `{ts}`（本文件不做 ts）。
 
+    先展开 `{input.X}` 再展开 `{project}` / `{name}`，使默认值里含 `{project}` 的路径输入
+    （如 `output_path` 默认 `10-项目/{project}/交付物/scrape.json`）也能正确渲染。
     ts 由 audit_writer 层处理；outputs.path_pattern 里若含 {ts} 说明配置错误，返回原样让上游报错。
     """
-    text = pattern.replace("{project}", project)
+    text = pattern
     for k, v in inputs.items():
         text = text.replace("{input." + k + "}", str(v))
-    # {name} = capability name（id 的第二段）
+    text = text.replace("{project}", project)
+    if capability_id and "/" in capability_id:
+        text = text.replace("{name}", capability_id.split("/", 1)[1])
     return text
