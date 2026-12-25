@@ -118,11 +118,13 @@ def main() -> int:
     from engine.ability_loader import load_skill_catalog_block
     from engine.wiring_audit import render_prompt_structure
 
+    # 不传 visible_roles：沿用 ability_loader._SE_CATALOG_VISIBLE_ROLES["架构师"]
+    # = ("架构师", "技术主管")。架构师只对接技术主管，后端/前端实现级 skill
+    # 交给技术主管挑选，避免跨层目录挤占架构师的候选名额。
     candidate_hints, catalog_hint = load_skill_catalog_block(
         ROLE,
         task or "",
         upstream_text=prd_text,
-        visible_roles=("技术主管", "后端工程师", "前端工程师"),
     )
     print(f"[{ROLE}] 🗂️ 技能目录召回：{catalog_hint}")
 
@@ -136,7 +138,10 @@ def main() -> int:
         "- 命名规约：`A<N>-标题` 架构师域 / `TL<N>-标题` 技术主管域 / `B<N>-标题` 后端域 / `F<N>-标题` 前端域\n"
         "- **禁止编造文件名**——未在目录或检索结果中出现的 wikilink 一律不写\n"
         "- 不确定时对照候选目录或检索结果显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
-        "- 用法示例：`任务 T01 实现用户登录 API，依赖 [[B07-FastAPI共享资源async]] + [[B05-空集守卫]]`\n"
+        "- 下方目录默认只召回架构师域与技术主管域；后端/前端实现级 skill 由技术主管再挑，"
+        "若确需在任务里点名，必须先用 `obsidian_search` 查到真实文件名\n"
+        "- 用法示例（仅示意命名格式，示例文件名不代表已出现在目录中）："
+        "`任务 T01 实现用户登录 API，依赖 [[B07-FastAPI共享资源async]] + [[B05-空集守卫]]`\n"
         + (candidate_hints + "\n" if candidate_hints else "\n")
         + "**禁止在给技术主管文件中出现**：\n"
         "- 架构图（Mermaid / 文字图）\n"

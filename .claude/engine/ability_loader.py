@@ -1467,6 +1467,11 @@ def load_skill_block(
 # skill 正文 16,000，避免目录增长挤掉硬规则，也避免长清单诱导上游盲目全选）。
 SKILL_CATALOG_BUDGET = 4000
 SKILL_CATALOG_TOP_K = 12
+# 拍脑袋初值：多个可见域同时命中时，每个有命中的域至少保留 2 条，避免技能多的域
+# （如后端 50+ 篇）把技能少的域（如前端 12 篇）整体挤出 Top-12。取 2 是因为
+# Top-12 下最多 4 个可见域时 2×4=8，仍给全局高相关条目留下补位空间；
+# 无实测数据支持，等目录召回实战若干轮后再校准。
+SKILL_CATALOG_PER_ROLE_FLOOR = 2
 _SKILL_CATALOG_INTENT_MAX_CHARS = 90  # 拍脑袋初值：单条摘要控制在 90 字符内保持紧凑
 
 # SE 角色可见技能目录映射（封闭常量；调用方可传 visible_roles 覆盖）
@@ -1477,6 +1482,53 @@ _SE_CATALOG_VISIBLE_ROLES: dict[str, tuple[str, ...]] = {
     "后端工程师": ("后端工程师",),
     "前端工程师": ("前端工程师",),
 }
+
+
+def _skill_catalog_rank(item: tuple[str, object]) -> tuple:
+    """目录条目排序键：按 SkillMatch.rank_key 降序，全等时按文件名升序。
+
+    SkillMatch 没有 `score` 字段，相关度由 `rank_key`（序数元组）表达；
+    与 discover_role_skills_scored 的排序口径一致。
+    """
+    m = item[1]
+    rank = getattr(m, "rank_key", ())
+    return (tuple(-v for v in rank), m.path.stem)
+
+
+def _select_skill_catalog_top_k(
+    scored_all: list[tuple[str, object]],
+    top_k: int,
+) -> list[tuple[str, object]]:
+    """按相关度取 Top-K，并在多个可见域同时命中时给每个域保留保底名额。
+
+    - 只有 1 个域有命中，或 top_k 小于有命中的域数：退回全局相关度排序后截断。
+    - 否则每个有命中的域先保留至多
+      `min(SKILL_CATALOG_PER_ROLE_FLOOR, max(1, top_k // 有命中域数))` 条，
+      其余名额再从所有域的剩余条目里按全局相关度补齐。
+    - 最终结果统一按相关度降序排列。
+    """
+    by_role: dict[str, list[tuple[str, object]]] = {}
+    for item in scored_all:
+        by_role.setdefault(item[0], []).append(item)
+    for items in by_role.values():
+        items.sort(key=_skill_catalog_rank)
+
+    globally = sorted(scored_all, key=_skill_catalog_rank)
+    active = [r for r, items in by_role.items() if items]
+    if len(active) <= 1 or top_k < len(active):
+        return globally[:top_k]
+
+    floor = min(SKILL_CATALOG_PER_ROLE_FLOOR, max(1, top_k // len(active)))
+    reserved: list[tuple[str, object]] = []
+    reserved_ids: set[int] = set()
+    for rname in active:
+        for item in by_role[rname][:floor]:
+            reserved.append(item)
+            reserved_ids.add(id(item))
+    leftovers = [item for item in globally if id(item) not in reserved_ids]
+    selected = reserved + leftovers[: max(0, top_k - len(reserved))]
+    selected.sort(key=_skill_catalog_rank)
+    return selected[:top_k]
 
 
 def load_skill_catalog_block(
@@ -1509,7 +1561,7 @@ def load_skill_catalog_block(
     if not roles:
         return "", "无可见技能目录"
 
-    scored_all: list[tuple[float, str, object]] = []
+    scored_all: list[tuple[str, object]] = []
     seen_stems: set[str] = set()
     for rname in roles:
         rdir = VAULT_ROOT / "20-知识" / "角色技能" / domain / rname
@@ -1526,10 +1578,9 @@ def load_skill_catalog_block(
             if m.always or m.path.stem in seen_stems:
                 continue
             seen_stems.add(m.path.stem)
-            scored_all.append((getattr(m, "score", 0.0), rname, m))
+            scored_all.append((rname, m))
 
-    scored_all.sort(key=lambda item: (-item[0], item[2].path.stem))
-    selected = scored_all[:top_k]
+    selected = _select_skill_catalog_top_k(scored_all, top_k)
 
     header = (
         "\n\n## 按需召回技能目录（仅供参考，按需显式引用 `[[skill]]`）\n\n"
@@ -1545,7 +1596,7 @@ def load_skill_catalog_block(
 
     lines: list[str] = []
     used = len(header)
-    for _score, rname, m in selected:
+    for rname, m in selected:
         summary = ""
         try:
             fm, _ = split_frontmatter(m.path.read_text(encoding="utf-8", errors="ignore"))

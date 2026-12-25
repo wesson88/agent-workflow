@@ -115,3 +115,94 @@ class TestSkillCatalogChannel:
         assert "BODY_TL01_MARKER" not in ctx
         assert "BODY_B01_MARKER" not in ctx
         assert "=== Skill (wikilink:" not in ctx
+
+
+def _skill(role: str, sid: str, keywords: list[str]) -> str:
+    kws = "".join(f"    - {k}\n" for k in keywords)
+    return (
+        f"---\ntype: skill\nrole: {role}\nskill_id: {sid}\n"
+        "trigger:\n  always: false\n  keywords:\n" + kws + "  file_patterns: []\n"
+        f"intent: {sid} 测试技能。\n---\n# {sid}\n\nBODY_{sid}\n"
+    )
+
+
+class TestSkillCatalogFairShare:
+    def test_crowded_domain_does_not_evict_smaller_domain(self, catalog_vault):
+        se = catalog_vault / "20-知识" / "角色技能" / "se"
+        # 后端 12 条都命中 3 个关键词（相关度更高），前端 3 条只命中 1 个关键词。
+        for i in range(1, 13):
+            _write(
+                se / "后端工程师" / f"B{10 + i}-后端高相关{i:02d}.md",
+                _skill("后端工程师", f"B{10 + i}", ["登录接口", "鉴权", "会话"]),
+            )
+        for i in range(1, 4):
+            _write(
+                se / "前端工程师" / f"F{10 + i}-前端低相关{i:02d}.md",
+                _skill("前端工程师", f"F{10 + i}", ["登录接口"]),
+            )
+        block, hint = al.load_skill_catalog_block(
+            "技术主管", "实现登录接口 鉴权 会话", "", top_k=12,
+        )
+        front = re.findall(r"^- 【前端工程师】", block, flags=re.M)
+        back = re.findall(r"^- 【后端工程师】", block, flags=re.M)
+        assert len(front) >= al.SKILL_CATALOG_PER_ROLE_FLOOR
+        assert len(front) + len(back) == 12
+        assert "目录召回 12 条" in hint
+        # 结果仍按相关度排列：后端高相关条目排在前端低相关条目之前。
+        assert block.index("【后端工程师】") < block.index("【前端工程师】")
+
+    def test_single_active_role_keeps_global_top_k(self, catalog_vault):
+        se = catalog_vault / "20-知识" / "角色技能" / "se"
+        for i in range(1, 6):
+            _write(
+                se / "后端工程师" / f"B{20 + i}-后端{i}.md",
+                _skill("后端工程师", f"B{20 + i}", ["登录接口"]),
+            )
+        block, _ = al.load_skill_catalog_block(
+            "后端工程师", "实现登录接口", "", top_k=3,
+        )
+        assert len(re.findall(r"^- 【", block, flags=re.M)) == 3
+
+    def test_top_k_smaller_than_active_roles_falls_back_to_global(self, catalog_vault):
+        se = catalog_vault / "20-知识" / "角色技能" / "se"
+        _write(se / "后端工程师" / "B30-后端.md", _skill("后端工程师", "B30", ["登录接口", "鉴权"]))
+        _write(se / "前端工程师" / "F30-前端.md", _skill("前端工程师", "F30", ["登录接口"]))
+        _write(se / "技术主管" / "TL30-主管.md", _skill("技术主管", "TL30", ["登录接口"]))
+        block, _ = al.load_skill_catalog_block(
+            "技术主管", "实现登录接口 鉴权", "", top_k=1,
+        )
+        items = re.findall(r"^- 【(.+?)】", block, flags=re.M)
+        assert items == ["后端工程师"]
+
+    def test_catalog_orders_by_relevance_not_filename(self, catalog_vault):
+        se = catalog_vault / "20-知识" / "角色技能" / "se"
+        # 文件名靠前但只命中 1 个词；文件名靠后但命中 3 个词，应排在前面。
+        _write(se / "后端工程师" / "B40-aaa低相关.md", _skill("后端工程师", "B40", ["登录接口"]))
+        _write(
+            se / "后端工程师" / "B41-zzz高相关.md",
+            _skill("后端工程师", "B41", ["登录接口", "鉴权", "会话"]),
+        )
+        block, _ = al.load_skill_catalog_block("后端工程师", "实现登录接口 鉴权 会话", "")
+        assert block.index("B41-zzz高相关") < block.index("B40-aaa低相关")
+
+
+class TestChiefArchitectCatalogScope:
+    def test_chief_architect_uses_default_visible_roles(self):
+        src = (
+            Path(__file__).resolve().parents[2] / "skills" / "chief_architect" / "main.py"
+        ).read_text(encoding="utf-8")
+        call = src[src.index("load_skill_catalog_block(\n"):]
+        call = call[: call.index(")") + 1]
+        assert "visible_roles" not in call
+        assert al._SE_CATALOG_VISIBLE_ROLES["架构师"] == ("架构师", "技术主管")
+
+    def test_architect_catalog_excludes_backend_and_frontend(self, catalog_vault):
+        se = catalog_vault / "20-知识" / "角色技能" / "se"
+        _write(se / "架构师" / "A30-架构拆分.md", _skill("架构师", "A30", ["登录接口"]))
+        _write(se / "后端工程师" / "B31-后端登录.md", _skill("后端工程师", "B31", ["登录接口"]))
+        _write(se / "前端工程师" / "F31-前端登录.md", _skill("前端工程师", "F31", ["登录接口"]))
+        block, _ = al.load_skill_catalog_block("架构师", "实现登录接口", "")
+        assert "[[A30-架构拆分]]" in block
+        assert "[[TL01-发布门禁]]" not in block  # 未命中登录接口
+        assert "B31-后端登录" not in block
+        assert "F31-前端登录" not in block
