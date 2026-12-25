@@ -466,13 +466,15 @@ def _run_pass_split(
     # ── Plan call：只列任务大纲（索引正文由引擎模板生成）─────
     # 方案 A（2026-05-21）：剥离 index_md_body 字段。让 LLM 在 JSON 字符串里
     # 写整段 markdown 太脆弱（未转义 `"` 即崩），索引交给模板渲染更稳。
-    from engine.skill_trigger import render_candidate_hints
+    from engine.ability_loader import load_skill_catalog_block
     from engine.wiring_audit import render_prompt_structure
 
-    candidate_hints = render_candidate_hints(
-        {role_name: VAULT_ROOT / "20-知识" / "角色技能" / "se" / role_name},
+    candidate_hints, catalog_hint = load_skill_catalog_block(
+        ROLE,
         base_prompt,
+        visible_roles=("技术主管", role_name),
     )
+    print(f"[{ROLE}] 🗂️ {side}技能目录召回：{catalog_hint}")
     index_contract = (
         f"\n**索引输出契约**：\n{render_prompt_structure('给后端索引')}\n"
         if side == "后端" else ""
@@ -503,10 +505,10 @@ def _run_pass_split(
         "\n"
         "**派活 skill wikilink 约束（B1 D4 推广）**：\n"
         f"- 在每个任务的 `summary` 字段里**显式写出**该任务依赖的 skill `[[skill 文件名]]` wikilink\n"
-        "- skill wikilink **只能从上文 §6 工程参考 skill 索引（F-技术主管 / F-后端 / F-前端）中挑**\n"
+        "- skill wikilink **只能从下方「按需召回技能目录」或通过 `obsidian_search` 查到的真实技能中挑**\n"
         f"- 命名规约：`TL<N>-标题` 技术主管域 / `B<N>-标题` 后端域 / `F<N>-标题` 前端域\n"
-        "- **禁止编造文件名**——不在索引里出现的 wikilink 一律不写\n"
-        "- 不确定时对照 §6 索引显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
+        "- **禁止编造文件名**——未在目录或检索结果中出现的 wikilink 一律不写\n"
+        "- 不确定时对照候选目录或检索结果显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
         "- summary 示例：`T01 实现用户登录 API，含 POST /login + JWT 签发，依赖 [[B07-FastAPI共享资源async]] + [[B05-空集守卫]]`\n"
         + candidate_hints
     )

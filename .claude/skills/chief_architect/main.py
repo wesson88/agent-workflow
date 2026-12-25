@@ -115,17 +115,16 @@ def main() -> int:
         + render_required_outputs([f"10-项目/{project}/系统设计.md"])
     )
 
-    from engine.skill_trigger import render_candidate_hints
+    from engine.ability_loader import load_skill_catalog_block
     from engine.wiring_audit import render_prompt_structure
 
-    candidate_hints = render_candidate_hints(
-        {
-            "后端工程师": VAULT_ROOT / "20-知识" / "角色技能" / "se" / "后端工程师",
-            "前端工程师": VAULT_ROOT / "20-知识" / "角色技能" / "se" / "前端工程师",
-        },
+    candidate_hints, catalog_hint = load_skill_catalog_block(
+        ROLE,
         task or "",
         upstream_text=prd_text,
+        visible_roles=("技术主管", "后端工程师", "前端工程师"),
     )
+    print(f"[{ROLE}] 🗂️ 技能目录召回：{catalog_hint}")
 
     task_prompt = base_prompt + (
         "**本次只输出给技术主管的任务清单**，不要重复系统设计内容，"
@@ -133,10 +132,10 @@ def main() -> int:
         "每项标注归属角色（后端/前端）、输入输出、验收标准、工作量（不超过 4 小时）。\n\n"
         "**派活 skill wikilink 约束（B1 D4 推广）**：\n"
         "- 在每个任务描述里**显式写出**该任务依赖的 skill `[[skill 文件名]]` wikilink\n"
-        "- skill wikilink **只能从上文 §6 工程参考 skill 索引（F-技术主管 / F-后端 / F-前端 / F-架构）中挑**\n"
+        "- skill wikilink **只能从下方「按需召回技能目录」或通过 `obsidian_search` 查到的真实技能中挑**\n"
         "- 命名规约：`A<N>-标题` 架构师域 / `TL<N>-标题` 技术主管域 / `B<N>-标题` 后端域 / `F<N>-标题` 前端域\n"
-        "- **禁止编造文件名**——不在索引里出现的 wikilink 一律不写\n"
-        "- 不确定时对照 §6 索引显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
+        "- **禁止编造文件名**——未在目录或检索结果中出现的 wikilink 一律不写\n"
+        "- 不确定时对照候选目录或检索结果显式判断是否需要写入（`explicit_only` 工作流不会靠下游 keyword 触发器兜底）\n"
         "- 用法示例：`任务 T01 实现用户登录 API，依赖 [[B07-FastAPI共享资源async]] + [[B05-空集守卫]]`\n"
         + (candidate_hints + "\n" if candidate_hints else "\n")
         + "**禁止在给技术主管文件中出现**：\n"

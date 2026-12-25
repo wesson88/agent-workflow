@@ -1462,6 +1462,112 @@ def load_skill_block(
     return block, " / ".join(hint_parts)
 
 
+# ── 独立技能目录召回通道（SE 域硬规则与目录解耦，2026-12-25）────────
+# 拍脑袋初值：单次目录召回预算 4,000 char、最多 12 条（独立于 rule_refs 20,000 与
+# skill 正文 16,000，避免目录增长挤掉硬规则，也避免长清单诱导上游盲目全选）。
+SKILL_CATALOG_BUDGET = 4000
+SKILL_CATALOG_TOP_K = 12
+_SKILL_CATALOG_INTENT_MAX_CHARS = 90  # 拍脑袋初值：单条摘要控制在 90 字符内保持紧凑
+
+# SE 角色可见技能目录映射（封闭常量；调用方可传 visible_roles 覆盖）
+_SE_CATALOG_VISIBLE_ROLES: dict[str, tuple[str, ...]] = {
+    "产品经理": ("产品经理",),
+    "架构师": ("架构师", "技术主管"),
+    "技术主管": ("技术主管", "后端工程师", "前端工程师"),
+    "后端工程师": ("后端工程师",),
+    "前端工程师": ("前端工程师",),
+}
+
+
+def load_skill_catalog_block(
+    role_name: str,
+    task_text: str,
+    upstream_text: str = "",
+    *,
+    domain: str = "se",
+    visible_roles: tuple[str, ...] | list[str] | None = None,
+    top_k: int = SKILL_CATALOG_TOP_K,
+    char_budget: int = SKILL_CATALOG_BUDGET,
+) -> tuple[str, str]:
+    """独立「技能目录召回」通道（独立预算，不占 rule_refs 20,000 额度）。
+
+    根据 `task_text` + `upstream_text` 在该角色可见的技能目录中，用现有
+    `discover_role_skills_scored` 按相关性初筛 Top-K，以紧凑格式渲染 `[[skill]]`
+    与一句话摘要供上游/本角色挑选；绝不加载技能正文，也不自动注入下游。
+    """
+    from engine import VAULT_ROOT, discover_role_skills_scored
+    from engine.obsidian_io import split_frontmatter
+
+    if top_k <= 0 or char_budget <= 0:
+        return "", "目录召回禁用"
+
+    roles = (
+        tuple(visible_roles)
+        if visible_roles is not None
+        else _SE_CATALOG_VISIBLE_ROLES.get(role_name, (role_name,))
+    )
+    if not roles:
+        return "", "无可见技能目录"
+
+    scored_all: list[tuple[float, str, object]] = []
+    seen_stems: set[str] = set()
+    for rname in roles:
+        rdir = VAULT_ROOT / "20-知识" / "角色技能" / domain / rname
+        if not rdir.is_dir():
+            continue
+        hits = discover_role_skills_scored(
+            rdir,
+            task_text,
+            upstream_text=upstream_text,
+            recall_mode="auto",
+            step_skills=(),
+        )
+        for m in hits:
+            if m.always or m.path.stem in seen_stems:
+                continue
+            seen_stems.add(m.path.stem)
+            scored_all.append((getattr(m, "score", 0.0), rname, m))
+
+    scored_all.sort(key=lambda item: (-item[0], item[2].path.stem))
+    selected = scored_all[:top_k]
+
+    header = (
+        "\n\n## 按需召回技能目录（仅供参考，按需显式引用 `[[skill]]`）\n\n"
+        "> 以下条目按当前任务与上游文本动态初筛（Top-K），**不会自动加载正文**；"
+        "确有需要再显式写入 `[[skill]]`，冷门技能可用 `obsidian_search` 检索 `20-知识/角色技能/se/`，禁止编造文件名。\n\n"
+    )
+    if not selected:
+        fallback = (
+            header
+            + "- （当前任务未命中关键词候选；如需查找特定技能，请用 `obsidian_search` 检索 `20-知识/角色技能/se/`。）\n"
+        )
+        return fallback, f"目录召回 0/{len(roles)} 域（兜底检索提示）"
+
+    lines: list[str] = []
+    used = len(header)
+    for _score, rname, m in selected:
+        summary = ""
+        try:
+            fm, _ = split_frontmatter(m.path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(fm, dict) and fm.get("intent"):
+                summary = str(fm["intent"]).strip().replace("\n", " ")
+                if len(summary) > _SKILL_CATALOG_INTENT_MAX_CHARS:
+                    summary = summary[: _SKILL_CATALOG_INTENT_MAX_CHARS - 1] + "…"
+        except Exception:
+            summary = ""
+        tail = f" — {summary}" if summary else f"（命中：`{m.reason}`）"
+        line = f"- 【{rname}】`[[{m.path.stem}]]`{tail}\n"
+        if used + len(line) > char_budget:
+            break
+        lines.append(line)
+        used += len(line)
+
+    if not lines:
+        return "", "目录召回超出预算"
+    block = header + "".join(lines)
+    return block, f"目录召回 {len(lines)} 条（{len(block)} char，可见域={len(roles)}）"
+
+
 # ── 域 adapter 自动注入（缺口 5 第一块）─────────────────────────────
 def load_domain_adapter(role_name: str, domain: str | None) -> tuple[str, str]:
     """跨域视角适配：`00-系统/规则/{domain}/{role_name}-视角.md` 存在则整文注入。
@@ -1573,6 +1679,13 @@ def assemble_user_context(
         # `base_context` 后，按业务需求点名 / 关键词 / 常驻级精准加载，也不再需要
         # `dedup_rule_paths` 补丁。
         skill_domain = "video" if getattr(role, "domain", "") == "video" else "se"
+        if skill_domain == "se" and role.name in _SE_CATALOG_VISIBLE_ROLES:
+            catalog_block, catalog_hint = load_skill_catalog_block(
+                role.name, task, base_context, domain="se",
+            )
+            if catalog_block:
+                context = context + catalog_block
+                hints["skill_catalog"] = catalog_hint
         skill_block, hints["skill"] = load_skill_block(
             role.name, task, base_context, domain=skill_domain,
             code_root=code_root, receipt=skill_receipt,
